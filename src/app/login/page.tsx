@@ -33,8 +33,7 @@ export default function LoginPage() {
         return;
       }
       const target = data.user?.role === "ADMIN" ? "/admin" : "/mandor";
-      router.push(target);
-      router.refresh();
+      router.replace(target);
     } catch {
       setError("Koneksi ke server gagal. Periksa jaringan internet Anda.");
       setLoading(false);
