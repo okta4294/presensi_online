@@ -1,0 +1,17 @@
+node_modules
+.next
+out
+build
+.env
+.env.local
+.env*.local
+*.tsbuildinfo
+next-env.d.ts
+.impeccable/config.local.json
+.impeccable/questions
+.impeccable/mocks
+.impeccable/review
+.neon
+
+graphify-out/
+

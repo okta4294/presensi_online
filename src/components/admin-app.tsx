@@ -1,0 +1,1318 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  Building2,
+  CalendarDays,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  Loader2,
+  Lock,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Users,
+  Wallet,
+  AlertCircle,
+  Image as ImageIcon,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { PhotoLightbox } from "@/components/ui/photo-lightbox";
+import { ConfirmDialog, type ConfirmState } from "@/components/ui/confirm-dialog";
+import { AdminBranchesTab, type BranchItem as Branch } from "@/components/admin-branches-tab";
+import {
+  formatRupiah,
+  formatWibDateShort,
+  formatWibTime,
+  getMonthRangeWib,
+} from "@/lib/utils";
+
+type AdminTab = "absensi" | "laporan" | "payroll" | "cabang" | "tim";
+
+interface Employee {
+  id: number;
+  fullName: string;
+  position: string;
+  branchId: number | null;
+  branchName: string | null;
+  baseSalary: number;
+  overtimeRate: number;
+  isActive: boolean;
+}
+
+interface Mandor {
+  id: number;
+  username: string;
+  fullName: string;
+  branchId: number | null;
+  branchName: string | null;
+  baseSalary: number;
+  overtimeRate: number;
+  isActive: boolean;
+}
+
+interface Attendance {
+  id: number;
+  subjectType: "EMPLOYEE" | "MANDOR";
+  employeeName: string | null;
+  employeePosition: string | null;
+  mandorName: string;
+  branchName: string;
+  date: string;
+  checkInAt: string | null;
+  checkOutAt: string | null;
+  overtimeHours: number;
+  photoUrl: string;
+  checkOutPhotoUrl: string | null;
+  notes: string;
+}
+
+interface DailyReport {
+  id: number;
+  mandorName: string;
+  branchName: string;
+  reportDate: string;
+  summary: string;
+  issues: string;
+  photoUrl: string | null;
+}
+
+interface PayrollItem {
+  subjectType: "EMPLOYEE" | "MANDOR";
+  subjectId: number;
+  subjectName: string;
+  positionOrRole: string;
+  totalDays: number;
+  totalOvertimeHours: number;
+  baseRate: number;
+  overtimeRate: number;
+  allowance: number;
+  deduction: number;
+  totalSalary: number;
+  status: "DRAFT" | "LOCKED";
+  lockedAt: string | null;
+}
+
+export function AdminApp({
+  adminName,
+  objectStorageConfigured,
+}: {
+  adminName: string;
+  objectStorageConfigured: boolean;
+}) {
+  const router = useRouter();
+  const defaultRange = getMonthRangeWib();
+
+  const [tab, setTab] = useState<AdminTab>("absensi");
+  const [startDate, setStartDate] = useState(defaultRange.start);
+  const [endDate, setEndDate] = useState(defaultRange.end);
+  const [branchFilter, setBranchFilter] = useState("ALL");
+  const [subjectFilter, setSubjectFilter] = useState("ALL");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [mandors, setMandors] = useState<Mandor[]>([]);
+  const [attendances, setAttendances] = useState<Attendance[]>([]);
+  const [reports, setReports] = useState<DailyReport[]>([]);
+  const [payrollItems, setPayrollItems] = useState<PayrollItem[]>([]);
+  const [payrollLocked, setPayrollLocked] = useState(false);
+  const [adjustments, setAdjustments] = useState<
+    Record<string, { allowance: number; deduction: number }>
+  >({});
+
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+
+  // Forms
+  const memberFormRef = useRef<HTMLDivElement | null>(null);
+  const memberNameInputRef = useRef<HTMLInputElement | null>(null);
+  const [memberRole, setMemberRole] = useState<"EMPLOYEE" | "MANDOR">("EMPLOYEE");
+  const [editingMember, setEditingMember] = useState<{
+    role: "EMPLOYEE" | "MANDOR";
+    id: number;
+  } | null>(null);
+  const [memberName, setMemberName] = useState("");
+  const [memberPosition, setMemberPosition] = useState("Pekerja Lapangan");
+  const [memberUsername, setMemberUsername] = useState("");
+  const [memberPassword, setMemberPassword] = useState("");
+  const [memberBranchId, setMemberBranchId] = useState("");
+  const [memberSalary, setMemberSalary] = useState("150000");
+  const [memberOvertime, setMemberOvertime] = useState("25000");
+  const [savingMember, setSavingMember] = useState(false);
+  const [deletingEmployeeId, setDeletingEmployeeId] = useState<number | null>(null);
+  const [lockingPayroll, setLockingPayroll] = useState(false);
+
+  async function loadMasterData() {
+    const [bRes, eRes, mRes] = await Promise.all([
+      fetch("/api/branches"),
+      fetch("/api/employees"),
+      fetch("/api/mandors"),
+    ]);
+    if (bRes.ok) {
+      const d = await bRes.json();
+      setBranches(d.branches || []);
+      if (!memberBranchId && d.branches?.length > 0) {
+        const firstActive = d.branches.find((b: Branch) => b.isActive) || d.branches[0];
+        if (firstActive) setMemberBranchId(String(firstActive.id));
+      }
+    }
+    if (eRes.ok) {
+      const d = await eRes.json();
+      setEmployees(d.employees || []);
+    }
+    if (mRes.ok) {
+      const d = await mRes.json();
+      setMandors(d.mandors || []);
+    }
+  }
+
+  async function loadOperationalData() {
+    setLoading(true);
+    try {
+      const attParams = new URLSearchParams({
+        startDate,
+        endDate,
+        branchId: branchFilter,
+      });
+      if (subjectFilter !== "ALL") attParams.set("subjectType", subjectFilter);
+      if (searchQuery.trim()) attParams.set("search", searchQuery.trim());
+
+      const repParams = new URLSearchParams({
+        startDate,
+        endDate,
+        branchId: branchFilter,
+      });
+
+      const payParams = new URLSearchParams({ startDate, endDate });
+
+      const [aRes, rRes, pRes] = await Promise.all([
+        fetch(`/api/attendances?${attParams.toString()}`),
+        fetch(`/api/reports?${repParams.toString()}`),
+        fetch(`/api/payroll?${payParams.toString()}`),
+      ]);
+
+      if (aRes.ok) {
+        const d = await aRes.json();
+        setAttendances(d.attendances || []);
+      }
+      if (rRes.ok) {
+        const d = await rRes.json();
+        setReports(d.reports || []);
+      }
+      if (pRes.ok) {
+        const d = await pRes.json();
+        setPayrollItems(d.items || []);
+        setPayrollLocked(Boolean(d.isLocked));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadMasterData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    loadOperationalData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startDate, endDate, branchFilter, subjectFilter]);
+
+  async function handleLogout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.push("/login");
+    router.refresh();
+  }
+
+  function resetMemberForm(nextRole: "EMPLOYEE" | "MANDOR" = memberRole) {
+    setEditingMember(null);
+    setMemberRole(nextRole);
+    setMemberName("");
+    setMemberPosition("Pekerja Lapangan");
+    setMemberUsername("");
+    setMemberPassword("");
+    setMemberSalary(nextRole === "MANDOR" ? "200000" : "150000");
+    setMemberOvertime(nextRole === "MANDOR" ? "30000" : "25000");
+  }
+
+  function handleRoleChange(nextRole: "EMPLOYEE" | "MANDOR") {
+    if (editingMember) return;
+    setMemberRole(nextRole);
+    setMemberSalary(nextRole === "MANDOR" ? "200000" : "150000");
+    setMemberOvertime(nextRole === "MANDOR" ? "30000" : "25000");
+  }
+
+  function handleStartEditEmployee(emp: Employee) {
+    setNotice(null);
+    setEditingMember({ role: "EMPLOYEE", id: emp.id });
+    setMemberRole("EMPLOYEE");
+    setMemberName(emp.fullName);
+    setMemberPosition(emp.position);
+    setMemberBranchId(emp.branchId ? String(emp.branchId) : "");
+    setMemberSalary(String(emp.baseSalary));
+    setMemberOvertime(String(emp.overtimeRate));
+    requestAnimationFrame(() => {
+      memberFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      memberNameInputRef.current?.focus();
+    });
+  }
+
+  function handleStartEditMandor(m: Mandor) {
+    setNotice(null);
+    setEditingMember({ role: "MANDOR", id: m.id });
+    setMemberRole("MANDOR");
+    setMemberName(m.fullName);
+    setMemberUsername(m.username);
+    setMemberPassword("");
+    setMemberBranchId(m.branchId ? String(m.branchId) : "");
+    setMemberSalary(String(m.baseSalary));
+    setMemberOvertime(String(m.overtimeRate));
+    requestAnimationFrame(() => {
+      memberFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      memberNameInputRef.current?.focus();
+    });
+  }
+
+  async function handleSaveMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (savingMember) return;
+    setNotice(null);
+    setSavingMember(true);
+    const isEditing = editingMember !== null;
+    const activeRole = editingMember ? editingMember.role : memberRole;
+    const endpoint = activeRole === "MANDOR" ? "/api/mandors" : "/api/employees";
+
+    const payload =
+      activeRole === "MANDOR"
+        ? isEditing
+          ? {
+              id: editingMember.id,
+              fullName: memberName,
+              username: memberUsername,
+              branchId: Number(memberBranchId),
+              baseSalary: Number(memberSalary),
+              overtimeRate: Number(memberOvertime),
+              ...(memberPassword.trim() ? { newPassword: memberPassword } : {}),
+            }
+          : {
+              fullName: memberName,
+              username: memberUsername,
+              password: memberPassword,
+              branchId: Number(memberBranchId),
+              baseSalary: Number(memberSalary),
+              overtimeRate: Number(memberOvertime),
+            }
+        : isEditing
+        ? {
+            id: editingMember.id,
+            fullName: memberName,
+            position: memberPosition,
+            branchId: Number(memberBranchId),
+            baseSalary: Number(memberSalary),
+            overtimeRate: Number(memberOvertime),
+          }
+        : {
+            fullName: memberName,
+            position: memberPosition,
+            branchId: Number(memberBranchId),
+            baseSalary: Number(memberSalary),
+            overtimeRate: Number(memberOvertime),
+          };
+
+    try {
+      const res = await fetch(endpoint, {
+        method: isEditing ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setNotice({
+          type: "err",
+          text: d.error || "Gagal menyimpan data anggota.",
+        });
+        return;
+      }
+      resetMemberForm(activeRole);
+      setNotice({
+        type: "ok",
+        text: isEditing
+          ? `Data ${activeRole === "MANDOR" ? "Mandor" : "Karyawan"} berhasil diperbarui.`
+          : activeRole === "MANDOR"
+          ? "Akun Mandor baru siap digunakan login."
+          : "Karyawan berhasil ditambahkan.",
+      });
+      await loadMasterData();
+    } catch {
+      setNotice({ type: "err", text: "Koneksi gagal saat menyimpan data." });
+    } finally {
+      setSavingMember(false);
+    }
+  }
+
+  async function handleToggleEmployee(emp: Employee) {
+    await fetch("/api/employees", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: emp.id, isActive: !emp.isActive }),
+    });
+    await loadMasterData();
+  }
+
+  function handleDeleteEmployee(emp: Employee) {
+    if (deletingEmployeeId !== null) return;
+    setConfirmState({
+      title: "Hapus Karyawan Permanen?",
+      message: `Hapus karyawan "${emp.fullName}" secara permanen? Karyawan yang sudah memiliki riwayat absensi tidak akan bisa dihapus.`,
+      confirmLabel: "Hapus Karyawan",
+      destructive: true,
+      onConfirm: async () => {
+        setNotice(null);
+        setDeletingEmployeeId(emp.id);
+        try {
+          const res = await fetch(`/api/employees?id=${emp.id}`, {
+            method: "DELETE",
+          });
+          const d = await res.json();
+          if (!res.ok) {
+            setNotice({ type: "err", text: d.error || "Gagal menghapus karyawan." });
+            return;
+          }
+          if (editingMember?.role === "EMPLOYEE" && editingMember.id === emp.id) {
+            resetMemberForm("EMPLOYEE");
+          }
+          setNotice({ type: "ok", text: `Karyawan "${emp.fullName}" berhasil dihapus.` });
+          await loadMasterData();
+        } catch {
+          setNotice({ type: "err", text: "Koneksi gagal saat menghapus karyawan." });
+        } finally {
+          setDeletingEmployeeId(null);
+        }
+      },
+    });
+  }
+
+  async function handleToggleMandor(m: Mandor) {
+    await fetch("/api/mandors", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: m.id, isActive: !m.isActive }),
+    });
+    await loadMasterData();
+  }
+
+  async function handleChangeMandorBranch(m: Mandor, newBranchId: number) {
+    await fetch("/api/mandors", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: m.id, branchId: newBranchId }),
+    });
+    setNotice({
+      type: "ok",
+      text: `Cabang tugas ${m.fullName} diperbarui. Riwayat absensi lama tetap tersimpan di cabang sebelumnya.`,
+    });
+    await loadMasterData();
+  }
+
+  function handleLockPayroll() {
+    if (lockingPayroll) return;
+    setConfirmState({
+      title: "Kunci Periode Payroll?",
+      message: `Kunci payroll periode ${startDate} s/d ${endDate}? Setelah dikunci, perubahan tarif gaji di masa depan tidak akan mengubah arsip periode ini.`,
+      confirmLabel: "Kunci Permanen",
+      destructive: false,
+      onConfirm: async () => {
+        setNotice(null);
+        setLockingPayroll(true);
+
+        try {
+          const adjPayload = payrollItems.map((item) => {
+            const key = `${item.subjectType}:${item.subjectId}`;
+            const adj = adjustments[key] || { allowance: 0, deduction: 0 };
+            return {
+              subjectType: item.subjectType,
+              subjectId: item.subjectId,
+              allowance: adj.allowance,
+              deduction: adj.deduction,
+            };
+          });
+
+          const res = await fetch("/api/payroll", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              periodStart: startDate,
+              periodEnd: endDate,
+              adjustments: adjPayload,
+            }),
+          });
+          const d = await res.json();
+          if (!res.ok) {
+            setNotice({ type: "err", text: d.error || "Gagal mengunci payroll." });
+            return;
+          }
+          setPayrollItems(d.items || []);
+          setPayrollLocked(true);
+          setNotice({ type: "ok", text: "Periode payroll berhasil dikunci permanen." });
+        } catch {
+          setNotice({ type: "err", text: "Koneksi gagal saat mengunci payroll." });
+        } finally {
+          setLockingPayroll(false);
+        }
+      },
+    });
+  }
+
+  function exportUrl(type: "employee_attendance" | "mandor_attendance" | "daily_reports", format: "xlsx" | "csv") {
+    const qs = new URLSearchParams({
+      type,
+      format,
+      startDate,
+      endDate,
+      branchId: branchFilter,
+    });
+    return `/api/export?${qs.toString()}`;
+  }
+
+  const totalPayrollAmount = payrollItems.reduce((sum, item) => {
+    if (payrollLocked) return sum + item.totalSalary;
+    const key = `${item.subjectType}:${item.subjectId}`;
+    const adj = adjustments[key] || { allowance: 0, deduction: 0 };
+    const net = Math.max(
+      0,
+      Math.round(
+        item.totalDays * item.baseRate +
+          item.totalOvertimeHours * item.overtimeRate +
+          adj.allowance -
+          adj.deduction
+      )
+    );
+    return sum + net;
+  }, 0);
+
+  const navItems: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: "absensi", label: "Absensi", icon: CalendarDays },
+    { id: "laporan", label: "Laporan Harian", icon: ClipboardList },
+    { id: "payroll", label: "Payroll", icon: Wallet },
+    { id: "cabang", label: "Cabang", icon: Building2 },
+    { id: "tim", label: "Karyawan & Mandor", icon: Users },
+  ];
+
+  return (
+    <div className="min-h-dvh bg-background pb-10">
+      <header className="sticky top-0 z-20 border-b border-border bg-card">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <img
+              src="/logo.png"
+              alt="Logo Presensi"
+              width={36}
+              height={36}
+              className="h-9 w-9 shrink-0 rounded-lg border border-border bg-white p-0.5 object-contain"
+            />
+            <div className="min-w-0">
+              <h1 className="truncate text-lg font-bold tracking-tight text-foreground">
+                Panel Admin Presensi
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>{adminName}</span>
+                <Badge variant={objectStorageConfigured ? "default" : "warning"}>
+                  {objectStorageConfigured
+                    ? "Neon Object Storage Aktif"
+                    : "Object Storage Belum Diatur"}
+                </Badge>
+              </div>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" onClick={handleLogout}>
+            <LogOut className="h-4 w-4" />
+            Keluar
+          </Button>
+        </div>
+
+        <div className="mx-auto max-w-6xl overflow-x-auto px-4">
+          <div className="flex gap-1 border-t border-border/60 py-1.5">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => {
+                    setTab(item.id);
+                    setNotice(null);
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer ${
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 pt-5 space-y-5">
+        {notice && (
+          <div
+            role="alert"
+            className={`flex items-start gap-2 rounded-xl border p-3.5 text-sm ${
+              notice.type === "ok"
+                ? "border-success-border bg-success-bg text-success"
+                : "border-danger-border bg-danger-bg text-danger"
+            }`}
+          >
+            {notice.type === "ok" ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </div>
+        )}
+
+        {(tab === "absensi" || tab === "laporan" || tab === "payroll") && (
+          <Card>
+            <CardContent className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="space-y-1">
+                <Label htmlFor="startDate">Dari Tanggal</Label>
+                <Input
+                  id="startDate"
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="endDate">Sampai Tanggal</Label>
+                <Input
+                  id="endDate"
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                />
+              </div>
+              {tab !== "payroll" && (
+                <div className="space-y-1">
+                  <Label htmlFor="branchFilter">Cabang</Label>
+                  <Select
+                    id="branchFilter"
+                    value={branchFilter}
+                    onChange={(e) => setBranchFilter(e.target.value)}
+                  >
+                    <option value="ALL">Semua Cabang</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              )}
+              {tab === "absensi" && (
+                <>
+                  <div className="space-y-1">
+                    <Label htmlFor="subjectFilter">Kategori</Label>
+                    <Select
+                      id="subjectFilter"
+                      value={subjectFilter}
+                      onChange={(e) => setSubjectFilter(e.target.value)}
+                    >
+                      <option value="ALL">Karyawan & Mandor</option>
+                      <option value="EMPLOYEE">Karyawan Biasa</option>
+                      <option value="MANDOR">Mandor</option>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="searchQuery">Cari Nama</Label>
+                    <div className="flex gap-1.5">
+                      <Input
+                        id="searchQuery"
+                        placeholder="Nama karyawan..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        onClick={loadOperationalData}
+                        aria-label="Muat ulang data"
+                      >
+                        <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {tab === "absensi" && (
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>Daftar Kehadiran & Lembur</CardTitle>
+                <CardDescription className="tabular-nums">
+                  {attendances.length} catatan ditemukan pada rentang {formatWibDateShort(startDate)} –{" "}
+                  {formatWibDateShort(endDate)}
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a href={exportUrl("employee_attendance", "xlsx")}>
+                  <Button variant="outline" size="sm">
+                    <Download className="h-3.5 w-3.5" />
+                    Excel Karyawan
+                  </Button>
+                </a>
+                <a href={exportUrl("mandor_attendance", "xlsx")}>
+                  <Button variant="outline" size="sm">
+                    <Download className="h-3.5 w-3.5" />
+                    Excel Mandor
+                  </Button>
+                </a>
+                <a href={exportUrl("employee_attendance", "csv")}>
+                  <Button variant="secondary" size="sm">
+                    CSV
+                  </Button>
+                </a>
+              </div>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {attendances.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  Belum ada data absensi pada filter ini.
+                </p>
+              ) : (
+                <table className="w-full min-w-[700px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-xs font-semibold text-muted-foreground">
+                      <th className="py-2.5 pr-3">Tanggal</th>
+                      <th className="py-2.5 pr-3">Nama & Role</th>
+                      <th className="py-2.5 pr-3">Cabang (Snapshot)</th>
+                      <th className="py-2.5 pr-3">Masuk / Pulang</th>
+                      <th className="py-2.5 pr-3">Lembur</th>
+                      <th className="py-2.5">Foto</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {attendances.map((a) => (
+                      <tr key={a.id} className="align-middle">
+                        <td className="py-3 pr-3 tabular-nums whitespace-nowrap">
+                          {formatWibDateShort(a.date)}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="font-semibold text-foreground">
+                            {a.subjectType === "EMPLOYEE" ? a.employeeName : a.mandorName}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {a.subjectType === "EMPLOYEE"
+                              ? `${a.employeePosition || "Karyawan"} • Dicatat ${a.mandorName}`
+                              : "Mandor (Absen Sendiri)"}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3">{a.branchName}</td>
+                        <td className="py-3 pr-3 tabular-nums whitespace-nowrap">
+                          <div>Masuk: {formatWibTime(a.checkInAt)}</div>
+                          <div className="text-xs text-muted-foreground">
+                            Pulang: {formatWibTime(a.checkOutAt)}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3 tabular-nums">
+                          {a.overtimeHours > 0 ? (
+                            <Badge variant="warning">{a.overtimeHours} jam</Badge>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="py-3">
+                          <div className="flex gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setLightboxUrl(a.photoUrl)}
+                            >
+                              <ImageIcon className="h-3.5 w-3.5" />
+                              Masuk
+                            </Button>
+                            {a.checkOutPhotoUrl && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setLightboxUrl(a.checkOutPhotoUrl)}
+                              >
+                                Pulang
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {tab === "laporan" && (
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>Laporan Harian Cabang</CardTitle>
+                <CardDescription>{reports.length} laporan pada rentang ini.</CardDescription>
+              </div>
+              <div className="flex gap-2">
+                <a href={exportUrl("daily_reports", "xlsx")}>
+                  <Button variant="outline" size="sm">
+                    <Download className="h-3.5 w-3.5" />
+                    Export Excel
+                  </Button>
+                </a>
+                <a href={exportUrl("daily_reports", "csv")}>
+                  <Button variant="secondary" size="sm">
+                    CSV
+                  </Button>
+                </a>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {reports.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  Belum ada laporan harian pada filter ini.
+                </p>
+              ) : (
+                reports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="rounded-xl border border-border bg-background/60 p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <Badge>{rep.branchName}</Badge>
+                        <span className="font-semibold text-foreground">{rep.mandorName}</span>
+                      </div>
+                      <span className="tabular-nums text-muted-foreground">
+                        {formatWibDateShort(rep.reportDate)}
+                      </span>
+                    </div>
+                    <p className="text-sm text-foreground leading-relaxed">{rep.summary}</p>
+                    {rep.issues && (
+                      <p className="text-xs font-medium text-warning">
+                        Kendala: {rep.issues}
+                      </p>
+                    )}
+                    {rep.photoUrl && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setLightboxUrl(rep.photoUrl)}
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                        Lihat Foto Progres
+                      </Button>
+                    )}
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {tab === "payroll" && (
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div className="flex items-center gap-2">
+                  <CardTitle>Hitung Gaji Harian & Lembur</CardTitle>
+                  <Badge variant={payrollLocked ? "default" : "warning"}>
+                    {payrollLocked ? "Terkunci (Arsip)" : "Draft Perhitungan"}
+                  </Badge>
+                </div>
+                <CardDescription className="tabular-nums">
+                  Periode {formatWibDateShort(startDate)} – {formatWibDateShort(endDate)} • Total
+                  estimasi: <strong className="text-foreground">{formatRupiah(totalPayrollAmount)}</strong>
+                </CardDescription>
+              </div>
+              {!payrollLocked && payrollItems.length > 0 && (
+                <Button onClick={handleLockPayroll} disabled={lockingPayroll}>
+                  {lockingPayroll ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Mengunci...
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4" />
+                      Kunci Periode Payroll
+                    </>
+                  )}
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {payrollItems.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  Belum ada data karyawan atau mandor untuk dihitung.
+                </p>
+              ) : (
+                <table className="w-full min-w-[820px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-xs font-semibold text-muted-foreground">
+                      <th className="py-2.5 pr-3">Nama</th>
+                      <th className="py-2.5 pr-3">Hadir</th>
+                      <th className="py-2.5 pr-3">Tarif Harian</th>
+                      <th className="py-2.5 pr-3">Lembur</th>
+                      <th className="py-2.5 pr-3">Tunjangan</th>
+                      <th className="py-2.5 pr-3">Potongan</th>
+                      <th className="py-2.5 text-right">Total Gaji</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/70 tabular-nums">
+                    {payrollItems.map((item) => {
+                      const key = `${item.subjectType}:${item.subjectId}`;
+                      const adj = adjustments[key] || {
+                        allowance: item.allowance,
+                        deduction: item.deduction,
+                      };
+                      const netSalary = payrollLocked
+                        ? item.totalSalary
+                        : Math.max(
+                            0,
+                            Math.round(
+                              item.totalDays * item.baseRate +
+                                item.totalOvertimeHours * item.overtimeRate +
+                                adj.allowance -
+                                adj.deduction
+                            )
+                          );
+
+                      return (
+                        <tr key={key}>
+                          <td className="py-3 pr-3">
+                            <div className="font-semibold text-foreground">{item.subjectName}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {item.positionOrRole}
+                            </div>
+                          </td>
+                          <td className="py-3 pr-3">{item.totalDays} hari</td>
+                          <td className="py-3 pr-3">{formatRupiah(item.baseRate)}</td>
+                          <td className="py-3 pr-3">
+                            {item.totalOvertimeHours} jam × {formatRupiah(item.overtimeRate)}
+                          </td>
+                          <td className="py-3 pr-3">
+                            {payrollLocked ? (
+                              formatRupiah(item.allowance)
+                            ) : (
+                              <Input
+                                type="number"
+                                min="0"
+                                step="5000"
+                                className="h-9 w-28"
+                                value={adj.allowance}
+                                onChange={(e) =>
+                                  setAdjustments((prev) => ({
+                                    ...prev,
+                                    [key]: {
+                                      allowance: Math.max(0, Number(e.target.value) || 0),
+                                      deduction: adj.deduction,
+                                    },
+                                  }))
+                                }
+                              />
+                            )}
+                          </td>
+                          <td className="py-3 pr-3">
+                            {payrollLocked ? (
+                              formatRupiah(item.deduction)
+                            ) : (
+                              <Input
+                                type="number"
+                                min="0"
+                                step="5000"
+                                className="h-9 w-28"
+                                value={adj.deduction}
+                                onChange={(e) =>
+                                  setAdjustments((prev) => ({
+                                    ...prev,
+                                    [key]: {
+                                      allowance: adj.allowance,
+                                      deduction: Math.max(0, Number(e.target.value) || 0),
+                                    },
+                                  }))
+                                }
+                              />
+                            )}
+                          </td>
+                          <td className="py-3 text-right font-bold text-foreground">
+                            {formatRupiah(netSalary)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {tab === "cabang" && (
+          <AdminBranchesTab
+            branches={branches}
+            onNotice={setNotice}
+            onConfirm={setConfirmState}
+            onReload={loadMasterData}
+          />
+        )}
+
+        {tab === "tim" && (
+          <div className="grid gap-5 lg:grid-cols-3">
+            <div ref={memberFormRef} className="scroll-mt-28">
+              <Card className={editingMember ? "ring-2 ring-primary" : undefined}>
+                <CardHeader>
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle>
+                      {editingMember
+                        ? editingMember.role === "MANDOR"
+                          ? "Edit Akun Mandor"
+                          : "Edit Karyawan"
+                        : "Tambah Anggota Tim"}
+                    </CardTitle>
+                    {editingMember && <Badge>Mode Edit</Badge>}
+                  </div>
+                  <CardDescription>
+                    {memberRole === "MANDOR"
+                      ? "Mandor mendapat akun login (username & password) dan cabang tugas."
+                      : "Karyawan biasa tidak perlu login; absensi dicatat oleh Mandor."}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleSaveMember} className="space-y-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="memberRole">Role</Label>
+                      <Select
+                        id="memberRole"
+                        value={memberRole}
+                        onChange={(e) =>
+                          handleRoleChange(e.target.value as "EMPLOYEE" | "MANDOR")
+                        }
+                        disabled={editingMember !== null}
+                      >
+                        <option value="EMPLOYEE">Karyawan Biasa</option>
+                        <option value="MANDOR">Mandor</option>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="memberName">Nama Lengkap</Label>
+                      <Input
+                        ref={memberNameInputRef}
+                        id="memberName"
+                        value={memberName}
+                        onChange={(e) => setMemberName(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    {memberRole === "EMPLOYEE" ? (
+                      <div className="space-y-1">
+                        <Label htmlFor="memberPos">Jabatan / Posisi</Label>
+                        <Input
+                          id="memberPos"
+                          value={memberPosition}
+                          onChange={(e) => setMemberPosition(e.target.value)}
+                          required
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label htmlFor="memberUser">Username</Label>
+                          <Input
+                            id="memberUser"
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            value={memberUsername}
+                            onChange={(e) => setMemberUsername(e.target.value)}
+                            required
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="memberPass">
+                            {editingMember ? "Password Baru" : "Password"}
+                          </Label>
+                          <Input
+                            id="memberPass"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder={
+                              editingMember ? "Kosongkan jika tetap" : "Min. 6 karakter"
+                            }
+                            value={memberPassword}
+                            onChange={(e) => setMemberPassword(e.target.value)}
+                            required={!editingMember}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <Label htmlFor="memberBranch">Cabang Tugas</Label>
+                      <Select
+                        id="memberBranch"
+                        value={memberBranchId}
+                        onChange={(e) => setMemberBranchId(e.target.value)}
+                        required
+                      >
+                        <option value="">-- Pilih cabang --</option>
+                        {branches
+                          .filter((b) => b.isActive || String(b.id) === memberBranchId)
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="memberSal">Gaji Harian (Rp)</Label>
+                        <Input
+                          id="memberSal"
+                          type="number"
+                          min="0"
+                          value={memberSalary}
+                          onChange={(e) => setMemberSalary(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="memberOt">Lembur / Jam (Rp)</Label>
+                        <Input
+                          id="memberOt"
+                          type="number"
+                          min="0"
+                          value={memberOvertime}
+                          onChange={(e) => setMemberOvertime(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <Button type="submit" className="flex-1" disabled={savingMember}>
+                        {savingMember ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            {editingMember ? "Memperbarui..." : "Menyimpan..."}
+                          </>
+                        ) : editingMember ? (
+                          <>
+                            <CheckCircle2 className="h-4 w-4" />
+                            Simpan Perubahan
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="h-4 w-4" />
+                            {memberRole === "MANDOR" ? "Buat Akun Mandor" : "Tambah Karyawan"}
+                          </>
+                        )}
+                      </Button>
+                      {editingMember && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => resetMemberForm(memberRole)}
+                          disabled={savingMember}
+                        >
+                          <X className="h-4 w-4" />
+                          Batal
+                        </Button>
+                      )}
+                    </div>
+                  </form>
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className="space-y-5 lg:col-span-2">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Daftar Karyawan ({employees.length})</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {employees.map((emp) => {
+                    const isEditingThis =
+                      editingMember?.role === "EMPLOYEE" && editingMember.id === emp.id;
+                    return (
+                      <div
+                        key={emp.id}
+                        className={`flex flex-col gap-3 rounded-lg border p-3 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                          isEditingThis ? "border-primary bg-accent/40" : "border-border"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">{emp.fullName}</span>
+                            <Badge variant={emp.isActive ? "default" : "secondary"}>
+                              {emp.isActive ? "Aktif" : "Arsip"}
+                            </Badge>
+                            {isEditingThis && <Badge variant="warning">Sedang Diedit</Badge>}
+                          </div>
+                          <p className="text-xs text-muted-foreground tabular-nums leading-relaxed">
+                            {emp.position} • {emp.branchName || "Belum ada cabang"} • Harian{" "}
+                            {formatRupiah(emp.baseSalary)} • Lembur{" "}
+                            {formatRupiah(emp.overtimeRate)}/jam
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleStartEditEmployee(emp)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleToggleEmployee(emp)}
+                          >
+                            {emp.isActive ? "Arsipkan" : "Aktifkan"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={deletingEmployeeId === emp.id}
+                            onClick={() => handleDeleteEmployee(emp)}
+                          >
+                            {deletingEmployeeId === emp.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                            Hapus
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Daftar Akun Mandor ({mandors.length})</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {mandors.map((m) => {
+                    const isEditingThis =
+                      editingMember?.role === "MANDOR" && editingMember.id === m.id;
+                    return (
+                      <div
+                        key={m.id}
+                        className={`flex flex-col gap-3 rounded-lg border p-3 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                          isEditingThis ? "border-primary bg-accent/40" : "border-border"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">{m.fullName}</span>
+                            <span className="text-xs text-muted-foreground">@{m.username}</span>
+                            <Badge variant={m.isActive ? "default" : "secondary"}>
+                              {m.isActive ? "Aktif" : "Nonaktif"}
+                            </Badge>
+                            {isEditingThis && <Badge variant="warning">Sedang Diedit</Badge>}
+                          </div>
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            Harian {formatRupiah(m.baseSalary)} • Lembur {formatRupiah(m.overtimeRate)}
+                            /jam
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <Select
+                            className="h-9 w-40 text-xs"
+                            value={m.branchId || ""}
+                            onChange={(e) =>
+                              handleChangeMandorBranch(m, Number(e.target.value))
+                            }
+                            aria-label={`Cabang tugas ${m.fullName}`}
+                          >
+                            {branches.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </Select>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleStartEditMandor(m)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleToggleMandor(m)}
+                          >
+                            {m.isActive ? "Nonaktifkan" : "Aktifkan"}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <PhotoLightbox
+        src={lightboxUrl}
+        alt="Foto absensi atau laporan"
+        maxWidthClass="max-w-2xl"
+        onClose={() => setLightboxUrl(null)}
+      />
+
+      <ConfirmDialog
+        state={confirmState}
+        onClose={() => setConfirmState(null)}
+      />
+    </div>
+  );
+}
