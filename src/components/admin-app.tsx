@@ -9,7 +9,6 @@ import {
   ClipboardList,
   Download,
   Loader2,
-  Lock,
   LogOut,
   Plus,
   RefreshCw,
@@ -35,6 +34,8 @@ import {
   formatWibDateShort,
   formatWibTime,
   getMonthRangeWib,
+  getWeeklyPayPeriodWib,
+  WEEKDAY_LABELS_ID,
 } from "@/lib/utils";
 
 type AdminTab = "absensi" | "laporan" | "payroll" | "cabang" | "tim";
@@ -74,6 +75,7 @@ interface Attendance {
   overtimeHours: number;
   photoUrl: string;
   checkOutPhotoUrl: string | null;
+  photoPurgeAt: string | null;
   notes: string;
 }
 
@@ -85,6 +87,7 @@ interface DailyReport {
   summary: string;
   issues: string;
   photoUrl: string | null;
+  photoPurgeAt: string | null;
 }
 
 interface PayrollItem {
@@ -98,10 +101,37 @@ interface PayrollItem {
   overtimeRate: number;
   allowance: number;
   deduction: number;
+  debtBalance: number;
+  debtDeduction: number;
   totalSalary: number;
   status: "DRAFT" | "LOCKED";
   lockedAt: string | null;
 }
+
+interface DebtItem {
+  id: number;
+  subjectType: "EMPLOYEE" | "MANDOR";
+  subjectId: number;
+  subjectName: string;
+  subjectRole: string;
+  amount: number;
+  remainingAmount: number;
+  notes: string;
+  status: "OPEN" | "PAID";
+  createdAt: string;
+  paidAt: string | null;
+}
+
+interface UnexportedPaydayAlert {
+  periodStart: string;
+  periodEnd: string;
+  isTodayPayday: boolean;
+  unexportedEmployees: number;
+  unexportedMandors: number;
+}
+
+const EMPLOYEE_ROLES = ["Pekerja", "Kepala Tukang", "Tukang"] as const;
+type MemberRole = (typeof EMPLOYEE_ROLES)[number] | "MANDOR";
 
 export function AdminApp({
   adminName,
@@ -130,6 +160,17 @@ export function AdminApp({
   const [adjustments, setAdjustments] = useState<
     Record<string, { allowance: number; deduction: number }>
   >({});
+  const [paydayWeekday, setPaydayWeekday] = useState<number>(4); // 4 = Kamis
+  const [weekOffset, setWeekOffset] = useState<number>(0);
+  const [savingPayday, setSavingPayday] = useState(false);
+
+  const [debts, setDebts] = useState<DebtItem[]>([]);
+  const [debtTarget, setDebtTarget] = useState<string>("");
+  const [debtAmount, setDebtAmount] = useState<string>("");
+  const [debtNotes, setDebtNotes] = useState<string>("");
+  const [savingDebt, setSavingDebt] = useState(false);
+  const [deletingDebtId, setDeletingDebtId] = useState<number | null>(null);
+  const [unexportedAlerts, setUnexportedAlerts] = useState<UnexportedPaydayAlert[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -139,13 +180,12 @@ export function AdminApp({
   // Forms
   const memberFormRef = useRef<HTMLDivElement | null>(null);
   const memberNameInputRef = useRef<HTMLInputElement | null>(null);
-  const [memberRole, setMemberRole] = useState<"EMPLOYEE" | "MANDOR">("EMPLOYEE");
+  const [memberRole, setMemberRole] = useState<MemberRole>("Pekerja");
   const [editingMember, setEditingMember] = useState<{
     role: "EMPLOYEE" | "MANDOR";
     id: number;
   } | null>(null);
   const [memberName, setMemberName] = useState("");
-  const [memberPosition, setMemberPosition] = useState("Pekerja Lapangan");
   const [memberUsername, setMemberUsername] = useState("");
   const [memberPassword, setMemberPassword] = useState("");
   const [memberBranchId, setMemberBranchId] = useState("");
@@ -153,13 +193,14 @@ export function AdminApp({
   const [memberOvertime, setMemberOvertime] = useState("25000");
   const [savingMember, setSavingMember] = useState(false);
   const [deletingEmployeeId, setDeletingEmployeeId] = useState<number | null>(null);
-  const [lockingPayroll, setLockingPayroll] = useState(false);
 
   async function loadMasterData() {
-    const [bRes, eRes, mRes] = await Promise.all([
+    const [bRes, eRes, mRes, dRes, statusRes] = await Promise.all([
       fetch("/api/branches"),
       fetch("/api/employees"),
       fetch("/api/mandors"),
+      fetch("/api/debts"),
+      fetch("/api/payroll/status"),
     ]);
     if (bRes.ok) {
       const d = await bRes.json();
@@ -176,6 +217,17 @@ export function AdminApp({
     if (mRes.ok) {
       const d = await mRes.json();
       setMandors(d.mandors || []);
+    }
+    if (dRes.ok) {
+      const d = await dRes.json();
+      setDebts(d.debts || []);
+    }
+    if (statusRes.ok) {
+      const d = await statusRes.json();
+      if (typeof d.paydayWeekday === "number") {
+        setPaydayWeekday(d.paydayWeekday);
+      }
+      setUnexportedAlerts(d.alerts || []);
     }
   }
 
@@ -238,30 +290,34 @@ export function AdminApp({
     router.refresh();
   }
 
-  function resetMemberForm(nextRole: "EMPLOYEE" | "MANDOR" = memberRole) {
+  function resetMemberForm(nextRole: MemberRole = memberRole) {
     setEditingMember(null);
     setMemberRole(nextRole);
     setMemberName("");
-    setMemberPosition("Pekerja Lapangan");
     setMemberUsername("");
     setMemberPassword("");
     setMemberSalary(nextRole === "MANDOR" ? "200000" : "150000");
     setMemberOvertime(nextRole === "MANDOR" ? "30000" : "25000");
   }
 
-  function handleRoleChange(nextRole: "EMPLOYEE" | "MANDOR") {
-    if (editingMember) return;
+  function handleRoleChange(nextRole: MemberRole) {
+    if (editingMember?.role === "MANDOR") return;
+    if (editingMember?.role === "EMPLOYEE" && nextRole === "MANDOR") return;
     setMemberRole(nextRole);
-    setMemberSalary(nextRole === "MANDOR" ? "200000" : "150000");
-    setMemberOvertime(nextRole === "MANDOR" ? "30000" : "25000");
+    if (!editingMember) {
+      setMemberSalary(nextRole === "MANDOR" ? "200000" : "150000");
+      setMemberOvertime(nextRole === "MANDOR" ? "30000" : "25000");
+    }
   }
 
   function handleStartEditEmployee(emp: Employee) {
     setNotice(null);
+    const matchedRole = EMPLOYEE_ROLES.find(
+      (r) => r.toLowerCase() === (emp.position || "").trim().toLowerCase()
+    );
     setEditingMember({ role: "EMPLOYEE", id: emp.id });
-    setMemberRole("EMPLOYEE");
+    setMemberRole(matchedRole ?? "Pekerja");
     setMemberName(emp.fullName);
-    setMemberPosition(emp.position);
     setMemberBranchId(emp.branchId ? String(emp.branchId) : "");
     setMemberSalary(String(emp.baseSalary));
     setMemberOvertime(String(emp.overtimeRate));
@@ -293,45 +349,47 @@ export function AdminApp({
     setNotice(null);
     setSavingMember(true);
     const isEditing = editingMember !== null;
-    const activeRole = editingMember ? editingMember.role : memberRole;
-    const endpoint = activeRole === "MANDOR" ? "/api/mandors" : "/api/employees";
+    const isMandor = editingMember
+      ? editingMember.role === "MANDOR"
+      : memberRole === "MANDOR";
+    const endpoint = isMandor ? "/api/mandors" : "/api/employees";
+    const employeePosition = memberRole === "MANDOR" ? "Pekerja" : memberRole;
 
-    const payload =
-      activeRole === "MANDOR"
-        ? isEditing
-          ? {
-              id: editingMember.id,
-              fullName: memberName,
-              username: memberUsername,
-              branchId: Number(memberBranchId),
-              baseSalary: Number(memberSalary),
-              overtimeRate: Number(memberOvertime),
-              ...(memberPassword.trim() ? { newPassword: memberPassword } : {}),
-            }
-          : {
-              fullName: memberName,
-              username: memberUsername,
-              password: memberPassword,
-              branchId: Number(memberBranchId),
-              baseSalary: Number(memberSalary),
-              overtimeRate: Number(memberOvertime),
-            }
-        : isEditing
+    const payload = isMandor
+      ? isEditing
         ? {
             id: editingMember.id,
             fullName: memberName,
-            position: memberPosition,
+            username: memberUsername,
+            branchId: Number(memberBranchId),
+            baseSalary: Number(memberSalary),
+            overtimeRate: Number(memberOvertime),
+            ...(memberPassword.trim() ? { newPassword: memberPassword } : {}),
+          }
+        : {
+            fullName: memberName,
+            username: memberUsername,
+            password: memberPassword,
             branchId: Number(memberBranchId),
             baseSalary: Number(memberSalary),
             overtimeRate: Number(memberOvertime),
           }
-        : {
-            fullName: memberName,
-            position: memberPosition,
-            branchId: Number(memberBranchId),
-            baseSalary: Number(memberSalary),
-            overtimeRate: Number(memberOvertime),
-          };
+      : isEditing
+      ? {
+          id: editingMember.id,
+          fullName: memberName,
+          position: employeePosition,
+          branchId: Number(memberBranchId),
+          baseSalary: Number(memberSalary),
+          overtimeRate: Number(memberOvertime),
+        }
+      : {
+          fullName: memberName,
+          position: employeePosition,
+          branchId: Number(memberBranchId),
+          baseSalary: Number(memberSalary),
+          overtimeRate: Number(memberOvertime),
+        };
 
     try {
       const res = await fetch(endpoint, {
@@ -347,12 +405,12 @@ export function AdminApp({
         });
         return;
       }
-      resetMemberForm(activeRole);
+      resetMemberForm(isMandor ? "MANDOR" : employeePosition);
       setNotice({
         type: "ok",
         text: isEditing
-          ? `Data ${activeRole === "MANDOR" ? "Mandor" : "Karyawan"} berhasil diperbarui.`
-          : activeRole === "MANDOR"
+          ? `Data ${isMandor ? "Mandor" : "Karyawan"} berhasil diperbarui.`
+          : isMandor
           ? "Akun Mandor baru siap digunakan login."
           : "Karyawan berhasil ditambahkan.",
       });
@@ -393,7 +451,7 @@ export function AdminApp({
             return;
           }
           if (editingMember?.role === "EMPLOYEE" && editingMember.id === emp.id) {
-            resetMemberForm("EMPLOYEE");
+            resetMemberForm("Pekerja");
           }
           setNotice({ type: "ok", text: `Karyawan "${emp.fullName}" berhasil dihapus.` });
           await loadMasterData();
@@ -428,79 +486,138 @@ export function AdminApp({
     await loadMasterData();
   }
 
-  function handleLockPayroll() {
-    if (lockingPayroll) return;
+  function applyWeeklyPeriod(weekday: number, offset: number) {
+    const range = getWeeklyPayPeriodWib(weekday, offset);
+    setWeekOffset(offset);
+    setStartDate(range.start);
+    setEndDate(range.end);
+  }
+
+  async function handleChangePaydayWeekday(nextWeekday: number) {
+    setPaydayWeekday(nextWeekday);
+    applyWeeklyPeriod(nextWeekday, 0);
+    setSavingPayday(true);
+    try {
+      const res = await fetch("/api/payroll/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paydayWeekday: nextWeekday }),
+      });
+      if (res.ok) {
+        setNotice({
+          type: "ok",
+          text: `Jadwal gajian mingguan diatur setiap hari ${WEEKDAY_LABELS_ID[nextWeekday]}.`,
+        });
+      }
+    } finally {
+      setSavingPayday(false);
+    }
+  }
+
+  async function handleAddDebt(e: React.FormEvent) {
+    e.preventDefault();
+    if (savingDebt || !debtTarget) return;
+    const [subjectType, idStr] = debtTarget.split(":");
+    const subjectId = Number(idStr);
+    const amount = Number(debtAmount);
+    if (!subjectId || !amount || amount <= 0) {
+      setNotice({ type: "err", text: "Pilih penerima dan masukkan nominal bon yang valid." });
+      return;
+    }
+
+    setNotice(null);
+    setSavingDebt(true);
+    try {
+      const res = await fetch("/api/debts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subjectType,
+          subjectId,
+          amount,
+          notes: debtNotes,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setNotice({ type: "err", text: d.error || "Gagal menambahkan bon/hutang." });
+        return;
+      }
+      setDebtAmount("");
+      setDebtNotes("");
+      setNotice({
+        type: "ok",
+        text: "Bon/hutang berhasil dicatat dan langsung memotong estimasi gaji periode aktif.",
+      });
+      await Promise.all([loadMasterData(), loadOperationalData()]);
+    } catch {
+      setNotice({ type: "err", text: "Koneksi gagal saat menyimpan bon/hutang." });
+    } finally {
+      setSavingDebt(false);
+    }
+  }
+
+  function handleDeleteDebt(debt: DebtItem) {
+    if (deletingDebtId !== null) return;
     setConfirmState({
-      title: "Kunci Periode Payroll?",
-      message: `Kunci payroll periode ${startDate} s/d ${endDate}? Setelah dikunci, perubahan tarif gaji di masa depan tidak akan mengubah arsip periode ini.`,
-      confirmLabel: "Kunci Permanen",
-      destructive: false,
+      title: "Hapus Catatan Bon?",
+      message: `Hapus bon ${debt.subjectName} sebesar ${formatRupiah(debt.amount)}?`,
+      confirmLabel: "Hapus Bon",
+      destructive: true,
       onConfirm: async () => {
         setNotice(null);
-        setLockingPayroll(true);
-
+        setDeletingDebtId(debt.id);
         try {
-          const adjPayload = payrollItems.map((item) => {
-            const key = `${item.subjectType}:${item.subjectId}`;
-            const adj = adjustments[key] || { allowance: 0, deduction: 0 };
-            return {
-              subjectType: item.subjectType,
-              subjectId: item.subjectId,
-              allowance: adj.allowance,
-              deduction: adj.deduction,
-            };
-          });
-
-          const res = await fetch("/api/payroll", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              periodStart: startDate,
-              periodEnd: endDate,
-              adjustments: adjPayload,
-            }),
-          });
+          const res = await fetch(`/api/debts?id=${debt.id}`, { method: "DELETE" });
           const d = await res.json();
           if (!res.ok) {
-            setNotice({ type: "err", text: d.error || "Gagal mengunci payroll." });
+            setNotice({ type: "err", text: d.error || "Gagal menghapus bon." });
             return;
           }
-          setPayrollItems(d.items || []);
-          setPayrollLocked(true);
-          setNotice({ type: "ok", text: "Periode payroll berhasil dikunci permanen." });
+          setNotice({ type: "ok", text: `Bon ${debt.subjectName} berhasil dihapus.` });
+          await Promise.all([loadMasterData(), loadOperationalData()]);
         } catch {
-          setNotice({ type: "err", text: "Koneksi gagal saat mengunci payroll." });
+          setNotice({ type: "err", text: "Koneksi gagal saat menghapus bon." });
         } finally {
-          setLockingPayroll(false);
+          setDeletingDebtId(null);
         }
       },
     });
   }
 
-  function exportUrl(type: "employee_attendance" | "mandor_attendance" | "daily_reports", format: "xlsx" | "csv") {
+  function exportUrlForPeriod(
+    type: "employee_attendance" | "mandor_attendance" | "daily_reports",
+    format: "xlsx" | "csv",
+    fromDate: string,
+    toDate: string,
+    branch: string = "ALL"
+  ) {
     const qs = new URLSearchParams({
       type,
       format,
-      startDate,
-      endDate,
-      branchId: branchFilter,
+      startDate: fromDate,
+      endDate: toDate,
+      branchId: branch,
     });
     return `/api/export?${qs.toString()}`;
+  }
+
+  function exportUrl(type: "employee_attendance" | "mandor_attendance" | "daily_reports", format: "xlsx" | "csv") {
+    return exportUrlForPeriod(type, format, startDate, endDate, branchFilter);
   }
 
   const totalPayrollAmount = payrollItems.reduce((sum, item) => {
     if (payrollLocked) return sum + item.totalSalary;
     const key = `${item.subjectType}:${item.subjectId}`;
     const adj = adjustments[key] || { allowance: 0, deduction: 0 };
-    const net = Math.max(
-      0,
-      Math.round(
-        item.totalDays * item.baseRate +
-          item.totalOvertimeHours * item.overtimeRate +
-          adj.allowance -
-          adj.deduction
-      )
+    const grossWithAllowance = Math.round(
+      item.totalDays * item.baseRate +
+        item.totalOvertimeHours * item.overtimeRate +
+        adj.allowance
     );
+    const availableForDebt = Math.max(0, grossWithAllowance - adj.deduction);
+    const debtCut = Math.min(availableForDebt, item.debtBalance);
+    const net = Math.max(0, grossWithAllowance - adj.deduction - debtCut);
     return sum + net;
   }, 0);
 
@@ -557,6 +674,9 @@ export function AdminApp({
                   onClick={() => {
                     setTab(item.id);
                     setNotice(null);
+                    if (item.id === "payroll") {
+                      applyWeeklyPeriod(paydayWeekday, 0);
+                    }
                   }}
                   className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer ${
                     active
@@ -574,6 +694,76 @@ export function AdminApp({
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pt-5 space-y-5">
+        {unexportedAlerts.length > 0 && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-xl border border-warning-border bg-warning-bg p-4 text-sm text-warning"
+          >
+            {unexportedAlerts.map((al) => (
+              <div
+                key={`${al.periodStart}:${al.periodEnd}`}
+                className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div>
+                    <p className="font-semibold">
+                      {al.isTodayPayday
+                        ? `Hari ini akhir periode gajian (${formatWibDateShort(al.periodStart)} – ${formatWibDateShort(al.periodEnd)}).`
+                        : `Periode gajian ${formatWibDateShort(al.periodStart)} – ${formatWibDateShort(al.periodEnd)} sudah berakhir.`}
+                    </p>
+                    <p className="text-xs opacity-90">
+                      Data absensi periode ini belum di-export ke Excel (
+                      {al.unexportedEmployees > 0
+                        ? `${al.unexportedEmployees} absen karyawan`
+                        : ""}
+                      {al.unexportedEmployees > 0 && al.unexportedMandors > 0 ? ", " : ""}
+                      {al.unexportedMandors > 0
+                        ? `${al.unexportedMandors} absen mandor`
+                        : ""}
+                      ).
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 shrink-0">
+                  {al.unexportedEmployees > 0 && (
+                    <a
+                      href={exportUrlForPeriod(
+                        "employee_attendance",
+                        "xlsx",
+                        al.periodStart,
+                        al.periodEnd
+                      )}
+                      onClick={() => setTimeout(() => void loadMasterData(), 2500)}
+                    >
+                      <Button size="sm" variant="outline">
+                        <Download className="h-3.5 w-3.5" />
+                        Export Excel Karyawan
+                      </Button>
+                    </a>
+                  )}
+                  {al.unexportedMandors > 0 && (
+                    <a
+                      href={exportUrlForPeriod(
+                        "mandor_attendance",
+                        "xlsx",
+                        al.periodStart,
+                        al.periodEnd
+                      )}
+                      onClick={() => setTimeout(() => void loadMasterData(), 2500)}
+                    >
+                      <Button size="sm" variant="outline">
+                        <Download className="h-3.5 w-3.5" />
+                        Export Excel Mandor
+                      </Button>
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {notice && (
           <div
             role="alert"
@@ -712,7 +902,7 @@ export function AdminApp({
                       <th className="py-2.5 pr-3">Tanggal</th>
                       <th className="py-2.5 pr-3">Nama & Role</th>
                       <th className="py-2.5 pr-3">Cabang (Snapshot)</th>
-                      <th className="py-2.5 pr-3">Masuk / Pulang</th>
+                      <th className="py-2.5 pr-3">Masuk / Lembur</th>
                       <th className="py-2.5 pr-3">Lembur</th>
                       <th className="py-2.5">Foto</th>
                     </tr>
@@ -737,7 +927,7 @@ export function AdminApp({
                         <td className="py-3 pr-3 tabular-nums whitespace-nowrap">
                           <div>Masuk: {formatWibTime(a.checkInAt)}</div>
                           <div className="text-xs text-muted-foreground">
-                            Pulang: {formatWibTime(a.checkOutAt)}
+                            Lembur: {formatWibTime(a.checkOutAt)}
                           </div>
                         </td>
                         <td className="py-3 pr-3 tabular-nums">
@@ -748,25 +938,41 @@ export function AdminApp({
                           )}
                         </td>
                         <td className="py-3">
-                          <div className="flex gap-1.5">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setLightboxUrl(a.photoUrl)}
-                            >
-                              <ImageIcon className="h-3.5 w-3.5" />
-                              Masuk
-                            </Button>
-                            {a.checkOutPhotoUrl && (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => setLightboxUrl(a.checkOutPhotoUrl)}
-                              >
-                                Pulang
-                              </Button>
-                            )}
-                          </div>
+                          {!a.photoUrl && !a.checkOutPhotoUrl ? (
+                            <span className="text-xs text-muted-foreground">
+                              Foto sudah dihapus
+                            </span>
+                          ) : (
+                            <div className="space-y-1">
+                              <div className="flex gap-1.5">
+                                {a.photoUrl && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setLightboxUrl(a.photoUrl)}
+                                  >
+                                    <ImageIcon className="h-3.5 w-3.5" />
+                                    Masuk
+                                  </Button>
+                                )}
+                                {a.checkOutPhotoUrl && (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => setLightboxUrl(a.checkOutPhotoUrl)}
+                                  >
+                                    <ImageIcon className="h-3.5 w-3.5" />
+                                    Lembur
+                                  </Button>
+                                )}
+                              </div>
+                              {a.photoPurgeAt && (
+                                <p className="text-[11px] text-warning tabular-nums">
+                                  Hapus otomatis: {formatWibDateShort(a.photoPurgeAt.slice(0, 10))}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -824,16 +1030,23 @@ export function AdminApp({
                         Kendala: {rep.issues}
                       </p>
                     )}
-                    {rep.photoUrl && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setLightboxUrl(rep.photoUrl)}
-                      >
-                        <ImageIcon className="h-3.5 w-3.5" />
-                        Lihat Foto Progres
-                      </Button>
-                    )}
+                    {rep.photoUrl ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setLightboxUrl(rep.photoUrl)}
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          Lihat Foto Progres
+                        </Button>
+                        {rep.photoPurgeAt && (
+                          <span className="text-xs text-warning tabular-nums">
+                            Hapus otomatis: {formatWibDateShort(rep.photoPurgeAt.slice(0, 10))}
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
                 ))
               )}
@@ -842,141 +1055,354 @@ export function AdminApp({
         )}
 
         {tab === "payroll" && (
-          <Card>
-            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <CardTitle>Hitung Gaji Harian & Lembur</CardTitle>
-                  <Badge variant={payrollLocked ? "default" : "warning"}>
-                    {payrollLocked ? "Terkunci (Arsip)" : "Draft Perhitungan"}
-                  </Badge>
+          <div className="space-y-5">
+            <Card>
+              <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-end sm:justify-between">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="paydayWeekday">Jadwal Hari Gajian Mingguan</Label>
+                    <Select
+                      id="paydayWeekday"
+                      value={String(paydayWeekday)}
+                      onChange={(e) => handleChangePaydayWeekday(Number(e.target.value))}
+                      disabled={savingPayday}
+                      className="w-48"
+                    >
+                      {WEEKDAY_LABELS_ID.map((label, idx) => (
+                        <option key={label} value={idx}>
+                          Setiap {label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => applyWeeklyPeriod(paydayWeekday, weekOffset - 1)}
+                    >
+                      Minggu Sebelumnya
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={weekOffset === 0 ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => applyWeeklyPeriod(paydayWeekday, 0)}
+                    >
+                      Minggu Ini ({WEEKDAY_LABELS_ID[paydayWeekday]})
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => applyWeeklyPeriod(paydayWeekday, weekOffset + 1)}
+                    >
+                      Minggu Berikutnya
+                    </Button>
+                  </div>
                 </div>
-                <CardDescription className="tabular-nums">
-                  Periode {formatWibDateShort(startDate)} – {formatWibDateShort(endDate)} • Total
-                  estimasi: <strong className="text-foreground">{formatRupiah(totalPayrollAmount)}</strong>
-                </CardDescription>
-              </div>
-              {!payrollLocked && payrollItems.length > 0 && (
-                <Button onClick={handleLockPayroll} disabled={lockingPayroll}>
-                  {lockingPayroll ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Mengunci...
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="h-4 w-4" />
-                      Kunci Periode Payroll
-                    </>
-                  )}
-                </Button>
-              )}
-            </CardHeader>
-            <CardContent className="overflow-x-auto">
-              {payrollItems.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">
-                  Belum ada data karyawan atau mandor untuk dihitung.
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  Periode 7 hari berakhir hari{" "}
+                  <strong className="text-foreground">{WEEKDAY_LABELS_ID[paydayWeekday]}</strong>
                 </p>
-              ) : (
-                <table className="w-full min-w-[820px] border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs font-semibold text-muted-foreground">
-                      <th className="py-2.5 pr-3">Nama</th>
-                      <th className="py-2.5 pr-3">Hadir</th>
-                      <th className="py-2.5 pr-3">Tarif Harian</th>
-                      <th className="py-2.5 pr-3">Lembur</th>
-                      <th className="py-2.5 pr-3">Tunjangan</th>
-                      <th className="py-2.5 pr-3">Potongan</th>
-                      <th className="py-2.5 text-right">Total Gaji</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/70 tabular-nums">
-                    {payrollItems.map((item) => {
-                      const key = `${item.subjectType}:${item.subjectId}`;
-                      const adj = adjustments[key] || {
-                        allowance: item.allowance,
-                        deduction: item.deduction,
-                      };
-                      const netSalary = payrollLocked
-                        ? item.totalSalary
-                        : Math.max(
-                            0,
-                            Math.round(
-                              item.totalDays * item.baseRate +
-                                item.totalOvertimeHours * item.overtimeRate +
-                                adj.allowance -
-                                adj.deduction
-                            )
-                          );
+              </CardContent>
+            </Card>
 
-                      return (
-                        <tr key={key}>
-                          <td className="py-3 pr-3">
-                            <div className="font-semibold text-foreground">{item.subjectName}</div>
-                            <div className="text-xs text-muted-foreground">
-                              {item.positionOrRole}
-                            </div>
-                          </td>
-                          <td className="py-3 pr-3">{item.totalDays} hari</td>
-                          <td className="py-3 pr-3">{formatRupiah(item.baseRate)}</td>
-                          <td className="py-3 pr-3">
-                            {item.totalOvertimeHours} jam × {formatRupiah(item.overtimeRate)}
-                          </td>
-                          <td className="py-3 pr-3">
-                            {payrollLocked ? (
-                              formatRupiah(item.allowance)
+            <Card>
+              <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <CardTitle>Hitung Gaji Harian, Lembur & Potongan Bon</CardTitle>
+                    <Badge variant={payrollLocked ? "default" : "warning"}>
+                      {payrollLocked ? "Terkunci (Arsip)" : "Draft Perhitungan"}
+                    </Badge>
+                  </div>
+                  <CardDescription className="tabular-nums">
+                    Periode {formatWibDateShort(startDate)} – {formatWibDateShort(endDate)} • Total
+                    estimasi dibayarkan:{" "}
+                    <strong className="text-foreground">{formatRupiah(totalPayrollAmount)}</strong>
+                  </CardDescription>
+                </div>
+                <Badge variant="secondary">
+                  Kunci otomatis setelah hari {WEEKDAY_LABELS_ID[paydayWeekday]} berakhir
+                </Badge>
+              </CardHeader>
+              <CardContent className="overflow-x-auto">
+                {payrollItems.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-muted-foreground">
+                    Belum ada data karyawan atau mandor untuk dihitung.
+                  </p>
+                ) : (
+                  <table className="w-full min-w-[920px] border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-border text-xs font-semibold text-muted-foreground">
+                        <th className="py-2.5 pr-3">Nama</th>
+                        <th className="py-2.5 pr-3">Hadir</th>
+                        <th className="py-2.5 pr-3">Tarif Harian</th>
+                        <th className="py-2.5 pr-3">Lembur</th>
+                        <th className="py-2.5 pr-3">Tunjangan</th>
+                        <th className="py-2.5 pr-3">Potongan Bon</th>
+                        <th className="py-2.5 pr-3">Potongan Lain</th>
+                        <th className="py-2.5 text-right">Total Gaji</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/70 tabular-nums">
+                      {payrollItems.map((item) => {
+                        const key = `${item.subjectType}:${item.subjectId}`;
+                        const adj = adjustments[key] || {
+                          allowance: item.allowance,
+                          deduction: item.deduction,
+                        };
+                        const grossWithAllowance = Math.round(
+                          item.totalDays * item.baseRate +
+                            item.totalOvertimeHours * item.overtimeRate +
+                            adj.allowance
+                        );
+                        const availableForDebt = Math.max(0, grossWithAllowance - adj.deduction);
+                        const autoDebtCut = Math.min(availableForDebt, item.debtBalance);
+                        const remainingAfterPay = Math.max(0, item.debtBalance - autoDebtCut);
+                        const netSalary = payrollLocked
+                          ? item.totalSalary
+                          : Math.max(0, grossWithAllowance - adj.deduction - autoDebtCut);
+
+                        return (
+                          <tr key={key}>
+                            <td className="py-3 pr-3">
+                              <div className="font-semibold text-foreground">{item.subjectName}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {item.positionOrRole}
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3">{item.totalDays} hari</td>
+                            <td className="py-3 pr-3">{formatRupiah(item.baseRate)}</td>
+                            <td className="py-3 pr-3">
+                              {item.totalOvertimeHours} jam × {formatRupiah(item.overtimeRate)}
+                            </td>
+                            <td className="py-3 pr-3">
+                              {payrollLocked ? (
+                                formatRupiah(item.allowance)
+                              ) : (
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="5000"
+                                  className="h-9 w-28"
+                                  value={adj.allowance}
+                                  onChange={(e) =>
+                                    setAdjustments((prev) => ({
+                                      ...prev,
+                                      [key]: {
+                                        allowance: Math.max(0, Number(e.target.value) || 0),
+                                        deduction: adj.deduction,
+                                      },
+                                    }))
+                                  }
+                                />
+                              )}
+                            </td>
+                            <td className="py-3 pr-3">
+                              {payrollLocked ? (
+                                <span className="text-xs text-muted-foreground">
+                                  Termasuk di potongan
+                                </span>
+                              ) : item.debtBalance > 0 ? (
+                                <div>
+                                  <div className="font-semibold text-destructive">
+                                    -{formatRupiah(autoDebtCut)}
+                                  </div>
+                                  {remainingAfterPay > 0 && (
+                                    <div className="text-xs text-muted-foreground">
+                                      Sisa bon: {formatRupiah(remainingAfterPay)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="py-3 pr-3">
+                              {payrollLocked ? (
+                                formatRupiah(item.deduction)
+                              ) : (
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="5000"
+                                  className="h-9 w-28"
+                                  value={adj.deduction}
+                                  onChange={(e) =>
+                                    setAdjustments((prev) => ({
+                                      ...prev,
+                                      [key]: {
+                                        allowance: adj.allowance,
+                                        deduction: Math.max(0, Number(e.target.value) || 0),
+                                      },
+                                    }))
+                                  }
+                                />
+                              )}
+                            </td>
+                            <td className="py-3 text-right font-bold text-foreground">
+                              {formatRupiah(netSalary)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </CardContent>
+            </Card>
+
+            <div className="grid gap-5 lg:grid-cols-3">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Tambah Bon / Hutang</CardTitle>
+                  <CardDescription>
+                    Hanya Admin yang dapat mencatat bon. Nominal bon otomatis memotong gaji periode
+                    gajian berjalan.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleAddDebt} className="space-y-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="debtTarget">Karyawan / Mandor</Label>
+                      <Select
+                        id="debtTarget"
+                        value={debtTarget}
+                        onChange={(e) => setDebtTarget(e.target.value)}
+                        required
+                      >
+                        <option value="">-- Pilih nama --</option>
+                        <optgroup label="Karyawan">
+                          {employees
+                            .filter((e) => e.isActive)
+                            .map((e) => (
+                              <option key={`EMPLOYEE:${e.id}`} value={`EMPLOYEE:${e.id}`}>
+                                {e.fullName} ({e.position})
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label="Mandor">
+                          {mandors
+                            .filter((m) => m.isActive)
+                            .map((m) => (
+                              <option key={`MANDOR:${m.id}`} value={`MANDOR:${m.id}`}>
+                                {m.fullName} (Mandor)
+                              </option>
+                            ))}
+                        </optgroup>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="debtAmount">Jumlah Bon / Hutang (Rp)</Label>
+                      <Input
+                        id="debtAmount"
+                        type="number"
+                        min="1"
+                        step="1"
+                        placeholder="Contoh: 500000"
+                        value={debtAmount}
+                        onChange={(e) => setDebtAmount(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="debtNotes">Catatan (opsional)</Label>
+                      <Input
+                        id="debtNotes"
+                        placeholder="Contoh: Kasbon kebutuhan keluarga"
+                        value={debtNotes}
+                        onChange={(e) => setDebtNotes(e.target.value)}
+                      />
+                    </div>
+                    <Button type="submit" className="w-full" disabled={savingDebt}>
+                      {savingDebt ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Menyimpan...
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-4 w-4" />
+                          Tambah Bon / Hutang
+                        </>
+                      )}
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+
+              <Card className="lg:col-span-2">
+                <CardHeader>
+                  <CardTitle>Daftar Bon / Hutang ({debts.length})</CardTitle>
+                  <CardDescription>
+                    Bon berstatus Belum Lunas otomatis dipotong saat Admin mengunci periode payroll.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {debts.length === 0 ? (
+                    <p className="py-6 text-center text-sm text-muted-foreground">
+                      Belum ada catatan bon atau hutang.
+                    </p>
+                  ) : (
+                    debts.map((debt) => (
+                      <div
+                        key={debt.id}
+                        className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-foreground">
+                              {debt.subjectName}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              ({debt.subjectRole})
+                            </span>
+                            <Badge variant={debt.status === "OPEN" ? "warning" : "default"}>
+                              {debt.status === "OPEN" ? "Belum Lunas" : "Lunas"}
+                            </Badge>
+                          </div>
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            Nominal: <strong className="text-foreground">{formatRupiah(debt.amount)}</strong>{" "}
+                            • Sisa:{" "}
+                            <strong
+                              className={
+                                debt.remainingAmount > 0 ? "text-destructive" : "text-foreground"
+                              }
+                            >
+                              {formatRupiah(debt.remainingAmount)}
+                            </strong>{" "}
+                            • {formatWibDateShort(debt.createdAt.slice(0, 10))}
+                          </p>
+                          {debt.notes && (
+                            <p className="text-xs text-muted-foreground">Catatan: {debt.notes}</p>
+                          )}
+                        </div>
+                        {debt.status === "OPEN" && debt.remainingAmount === debt.amount && (
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={deletingDebtId === debt.id}
+                            onClick={() => handleDeleteDebt(debt)}
+                          >
+                            {deletingDebtId === debt.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <Input
-                                type="number"
-                                min="0"
-                                step="5000"
-                                className="h-9 w-28"
-                                value={adj.allowance}
-                                onChange={(e) =>
-                                  setAdjustments((prev) => ({
-                                    ...prev,
-                                    [key]: {
-                                      allowance: Math.max(0, Number(e.target.value) || 0),
-                                      deduction: adj.deduction,
-                                    },
-                                  }))
-                                }
-                              />
+                              <Trash2 className="h-3.5 w-3.5" />
                             )}
-                          </td>
-                          <td className="py-3 pr-3">
-                            {payrollLocked ? (
-                              formatRupiah(item.deduction)
-                            ) : (
-                              <Input
-                                type="number"
-                                min="0"
-                                step="5000"
-                                className="h-9 w-28"
-                                value={adj.deduction}
-                                onChange={(e) =>
-                                  setAdjustments((prev) => ({
-                                    ...prev,
-                                    [key]: {
-                                      allowance: adj.allowance,
-                                      deduction: Math.max(0, Number(e.target.value) || 0),
-                                    },
-                                  }))
-                                }
-                              />
-                            )}
-                          </td>
-                          <td className="py-3 text-right font-bold text-foreground">
-                            {formatRupiah(netSalary)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </CardContent>
-          </Card>
+                            Hapus
+                          </Button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </div>
         )}
 
         {tab === "cabang" && (
@@ -1006,7 +1432,7 @@ export function AdminApp({
                   <CardDescription>
                     {memberRole === "MANDOR"
                       ? "Mandor mendapat akun login (username & password) dan cabang tugas."
-                      : "Karyawan biasa tidak perlu login; absensi dicatat oleh Mandor."}
+                      : "Pekerja, Kepala Tukang, dan Tukang tidak perlu login; absensi dicatat oleh Mandor."}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1016,13 +1442,15 @@ export function AdminApp({
                       <Select
                         id="memberRole"
                         value={memberRole}
-                        onChange={(e) =>
-                          handleRoleChange(e.target.value as "EMPLOYEE" | "MANDOR")
-                        }
-                        disabled={editingMember !== null}
+                        onChange={(e) => handleRoleChange(e.target.value as MemberRole)}
+                        disabled={editingMember?.role === "MANDOR"}
                       >
-                        <option value="EMPLOYEE">Karyawan Biasa</option>
-                        <option value="MANDOR">Mandor</option>
+                        <option value="Pekerja">Pekerja</option>
+                        <option value="Kepala Tukang">Kepala Tukang</option>
+                        <option value="Tukang">Tukang</option>
+                        <option value="MANDOR" disabled={editingMember?.role === "EMPLOYEE"}>
+                          Mandor
+                        </option>
                       </Select>
                     </div>
 
@@ -1037,17 +1465,7 @@ export function AdminApp({
                       />
                     </div>
 
-                    {memberRole === "EMPLOYEE" ? (
-                      <div className="space-y-1">
-                        <Label htmlFor="memberPos">Jabatan / Posisi</Label>
-                        <Input
-                          id="memberPos"
-                          value={memberPosition}
-                          onChange={(e) => setMemberPosition(e.target.value)}
-                          required
-                        />
-                      </div>
-                    ) : (
+                    {memberRole === "MANDOR" && (
                       <div className="grid grid-cols-2 gap-2">
                         <div className="space-y-1">
                           <Label htmlFor="memberUser">Username</Label>
@@ -1071,7 +1489,7 @@ export function AdminApp({
                             type="password"
                             autoComplete="new-password"
                             placeholder={
-                              editingMember ? "Kosongkan jika tetap" : "Min. 6 karakter"
+                              editingMember ? "Kosongkan jika tetap" : "Min. 1 karakter"
                             }
                             value={memberPassword}
                             onChange={(e) => setMemberPassword(e.target.value)}

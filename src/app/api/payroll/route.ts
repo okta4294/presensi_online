@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gt, gte, lte } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { attendances, employees, payrollRecords, users } from "@/db/schema";
+import { attendances, employeeDebts, employees, payrollRecords, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
+import { autoLockCompletedPayPeriods } from "@/lib/payroll-service";
 import { getMonthRangeWib } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,8 @@ interface PayrollRow {
   overtimeRate: number;
   allowance: number;
   deduction: number;
+  debtBalance: number;
+  debtDeduction: number;
   totalSalary: number;
   status: "DRAFT" | "LOCKED";
   lockedAt: string | null;
@@ -54,6 +57,8 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
         overtimeRate: r.overtimeRateSnapshot,
         allowance: r.allowance,
         deduction: r.deduction,
+        debtBalance: 0,
+        debtDeduction: 0,
         totalSalary: r.totalSalary,
         status: "LOCKED",
         lockedAt: r.lockedAt ? r.lockedAt.toISOString() : null,
@@ -61,7 +66,7 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
     };
   }
 
-  const [allEmployees, allMandors, periodAttendances] = await Promise.all([
+  const [allEmployees, allMandors, periodAttendances, openDebts] = await Promise.all([
     db.select().from(employees).orderBy(asc(employees.fullName)),
     db
       .select()
@@ -74,7 +79,20 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
       .where(
         and(gte(attendances.date, startDate), lte(attendances.date, endDate))
       ),
+    db
+      .select()
+      .from(employeeDebts)
+      .where(
+        and(eq(employeeDebts.status, "OPEN"), gt(employeeDebts.remainingAmount, 0))
+      )
+      .orderBy(asc(employeeDebts.createdAt)),
   ]);
+
+  const debtMap = new Map<string, number>();
+  for (const d of openDebts) {
+    const key = `${d.subjectType}:${d.subjectId}`;
+    debtMap.set(key, (debtMap.get(key) || 0) + d.remainingAmount);
+  }
 
   const empStats = new Map<number, { days: Set<string>; overtime: number }>();
   const mandorStats = new Map<number, { days: Set<string>; overtime: number }>();
@@ -99,10 +117,13 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
     const stat = empStats.get(emp.id);
     const totalDays = stat ? stat.days.size : 0;
     const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
-    if (!emp.isActive && totalDays === 0) continue;
-    const totalSalary = Math.round(
+    const debtBalance = debtMap.get(`EMPLOYEE:${emp.id}`) || 0;
+    if (!emp.isActive && totalDays === 0 && debtBalance === 0) continue;
+    const grossSalary = Math.round(
       totalDays * emp.baseSalary + totalOvertimeHours * emp.overtimeRate
     );
+    const debtDeduction = Math.min(grossSalary, debtBalance);
+    const totalSalary = Math.max(0, grossSalary - debtDeduction);
     items.push({
       subjectType: "EMPLOYEE",
       subjectId: emp.id,
@@ -114,6 +135,8 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
       overtimeRate: emp.overtimeRate,
       allowance: 0,
       deduction: 0,
+      debtBalance,
+      debtDeduction,
       totalSalary,
       status: "DRAFT",
       lockedAt: null,
@@ -124,10 +147,13 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
     const stat = mandorStats.get(m.id);
     const totalDays = stat ? stat.days.size : 0;
     const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
-    if (!m.isActive && totalDays === 0) continue;
-    const totalSalary = Math.round(
+    const debtBalance = debtMap.get(`MANDOR:${m.id}`) || 0;
+    if (!m.isActive && totalDays === 0 && debtBalance === 0) continue;
+    const grossSalary = Math.round(
       totalDays * m.baseSalary + totalOvertimeHours * m.overtimeRate
     );
+    const debtDeduction = Math.min(grossSalary, debtBalance);
+    const totalSalary = Math.max(0, grossSalary - debtDeduction);
     items.push({
       subjectType: "MANDOR",
       subjectId: m.id,
@@ -139,6 +165,8 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
       overtimeRate: m.overtimeRate,
       allowance: 0,
       deduction: 0,
+      debtBalance,
+      debtDeduction,
       totalSalary,
       status: "DRAFT",
       lockedAt: null,
@@ -163,6 +191,8 @@ export async function GET(request: NextRequest) {
       { status: 400 }
     );
   }
+
+  await autoLockCompletedPayPeriods().catch(() => {});
 
   const data = await computePayroll(startDate, endDate);
   return NextResponse.json({
@@ -230,19 +260,34 @@ export async function POST(request: NextRequest) {
   );
   const now = new Date();
 
+  const debtSettlements: {
+    subjectType: "EMPLOYEE" | "MANDOR";
+    subjectId: number;
+    amountToDeduct: number;
+  }[] = [];
+
   const rowsToInsert = computed.items.map((item) => {
     const adj = adjMap.get(`${item.subjectType}:${item.subjectId}`);
     const allowance = adj ? adj.allowance : 0;
-    const deduction = adj ? adj.deduction : 0;
-    const totalSalary = Math.max(
-      0,
-      Math.round(
-        item.totalDays * item.baseRate +
-          item.totalOvertimeHours * item.overtimeRate +
-          allowance -
-          deduction
-      )
+    const extraDeduction = adj ? adj.deduction : 0;
+    const grossWithAllowance = Math.round(
+      item.totalDays * item.baseRate +
+        item.totalOvertimeHours * item.overtimeRate +
+        allowance
     );
+    const availableForDebt = Math.max(0, grossWithAllowance - extraDeduction);
+    const actualDebtDeducted = Math.min(availableForDebt, item.debtBalance);
+    const totalDeduction = extraDeduction + actualDebtDeducted;
+    const totalSalary = Math.max(0, grossWithAllowance - totalDeduction);
+
+    if (actualDebtDeducted > 0) {
+      debtSettlements.push({
+        subjectType: item.subjectType,
+        subjectId: item.subjectId,
+        amountToDeduct: actualDebtDeducted,
+      });
+    }
+
     return {
       periodStart,
       periodEnd,
@@ -254,7 +299,7 @@ export async function POST(request: NextRequest) {
       baseRateSnapshot: item.baseRate,
       overtimeRateSnapshot: item.overtimeRate,
       allowance,
-      deduction,
+      deduction: totalDeduction,
       totalSalary,
       status: "LOCKED" as const,
       lockedAt: now,
@@ -272,6 +317,38 @@ export async function POST(request: NextRequest) {
       );
     }
     throw err;
+  }
+
+  // Potong saldo bon/hutang secara FIFO dari hutang tertua
+  for (const settlement of debtSettlements) {
+    let remainingToDeduct = settlement.amountToDeduct;
+    const openRows = await db
+      .select()
+      .from(employeeDebts)
+      .where(
+        and(
+          eq(employeeDebts.subjectType, settlement.subjectType),
+          eq(employeeDebts.subjectId, settlement.subjectId),
+          eq(employeeDebts.status, "OPEN"),
+          gt(employeeDebts.remainingAmount, 0)
+        )
+      )
+      .orderBy(asc(employeeDebts.createdAt));
+
+    for (const debtRow of openRows) {
+      if (remainingToDeduct <= 0) break;
+      const cut = Math.min(debtRow.remainingAmount, remainingToDeduct);
+      const nextRemaining = debtRow.remainingAmount - cut;
+      await db
+        .update(employeeDebts)
+        .set({
+          remainingAmount: nextRemaining,
+          status: nextRemaining === 0 ? "PAID" : "OPEN",
+          paidAt: nextRemaining === 0 ? now : null,
+        })
+        .where(eq(employeeDebts.id, debtRow.id));
+      remainingToDeduct -= cut;
+    }
   }
   const finalData = await computePayroll(periodStart, periodEnd);
   return NextResponse.json({

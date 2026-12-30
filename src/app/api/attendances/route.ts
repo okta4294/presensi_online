@@ -3,6 +3,7 @@ import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { attendances, branches, employees, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
+import { purgeExpiredPhotos } from "@/lib/photo-purge";
 import {
   deletePhotoFromStorage,
   resolvePhotoUrl,
@@ -42,10 +43,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Akun Mandor tidak aktif." }, { status: 403 });
     }
     conditions.push(eq(attendances.mandorId, session.userId));
-  } else if (branchIdParam && branchIdParam !== "ALL") {
-    const parsedBranch = Number(branchIdParam);
-    if (Number.isInteger(parsedBranch) && parsedBranch > 0) {
-      conditions.push(eq(attendances.branchId, parsedBranch));
+  } else {
+    await purgeExpiredPhotos().catch(() => {});
+    if (branchIdParam && branchIdParam !== "ALL") {
+      const parsedBranch = Number(branchIdParam);
+      if (Number.isInteger(parsedBranch) && parsedBranch > 0) {
+        conditions.push(eq(attendances.branchId, parsedBranch));
+      }
     }
   }
 
@@ -66,6 +70,7 @@ export async function GET(request: NextRequest) {
       overtimeHours: attendances.overtimeHours,
       photoUrl: attendances.photoUrl,
       checkOutPhotoUrl: attendances.checkOutPhotoUrl,
+      photoPurgeAt: attendances.photoPurgeAt,
       notes: attendances.notes,
       createdAt: attendances.createdAt,
     })
@@ -92,7 +97,7 @@ export async function GET(request: NextRequest) {
   const hydrated = await Promise.all(
     filtered.map(async (row) => ({
       ...row,
-      photoUrl: (await resolvePhotoUrl(row.photoUrl)) || row.photoUrl,
+      photoUrl: row.photoUrl ? (await resolvePhotoUrl(row.photoUrl)) || row.photoUrl : "",
       checkOutPhotoUrl: await resolvePhotoUrl(row.checkOutPhotoUrl),
     }))
   );
@@ -142,9 +147,10 @@ export async function POST(request: NextRequest) {
     if (subjectType !== "EMPLOYEE" && subjectType !== "MANDOR") {
       return NextResponse.json({ error: "Tipe subjek absen tidak valid." }, { status: 400 });
     }
-    if (actionType !== "CHECK_IN" && actionType !== "CHECK_OUT") {
+    if (actionType !== "CHECK_IN" && actionType !== "OVERTIME" && actionType !== "CHECK_OUT") {
       return NextResponse.json({ error: "Tipe aksi absen tidak valid." }, { status: 400 });
     }
+    const isOvertime = actionType === "OVERTIME" || actionType === "CHECK_OUT";
 
     let employeeId: number | null = null;
     if (subjectType === "EMPLOYEE") {
@@ -169,6 +175,12 @@ export async function POST(request: NextRequest) {
     }
 
     const overtimeHours = Math.max(0, Number(overtimeRaw || 0) || 0);
+    if (isOvertime && overtimeHours <= 0) {
+      return NextResponse.json(
+        { error: "Masukkan jumlah jam lembur terlebih dahulu." },
+        { status: 400 }
+      );
+    }
 
     if (!(photo instanceof File) || photo.size === 0) {
       return NextResponse.json({ error: "Foto absensi wajib diambil." }, { status: 400 });
@@ -205,11 +217,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (actionType === "CHECK_OUT" && existing?.checkOutAt) {
+    if (isOvertime && existing?.checkOutAt) {
       return NextResponse.json(
         {
           error:
-            "Sudah absen pulang hari ini. Hapus data di Riwayat terlebih dahulu jika ada kesalahan.",
+            "Sudah absen lembur hari ini. Hapus data di Riwayat terlebih dahulu jika ada kesalahan.",
         },
         { status: 409 }
       );
@@ -244,7 +256,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // CHECK_OUT
+    // OVERTIME (absen lembur)
     if (existing) {
       const [updated] = await db
         .update(attendances)
@@ -263,7 +275,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Jika belum sempat check-in tapi langsung check-out
+    // Jika belum sempat absen masuk tapi langsung absen lembur
     const [created] = await db
       .insert(attendances)
       .values({

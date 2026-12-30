@@ -1,0 +1,290 @@
+import { and, asc, eq, gt, gte, isNull, lte, ne } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  attendances,
+  employeeDebts,
+  employees,
+  payrollRecords,
+  payrollSettings,
+  users,
+} from "@/db/schema";
+import { getTodayWibDate, getWeeklyPayPeriodWib } from "@/lib/utils";
+
+const DEFAULT_PAYDAY_WEEKDAY = 4; // Kamis
+
+export async function getPaydayWeekday(): Promise<number> {
+  const [row] = await db
+    .select({ paydayWeekday: payrollSettings.paydayWeekday })
+    .from(payrollSettings)
+    .where(eq(payrollSettings.id, 1))
+    .limit(1);
+  return row ? row.paydayWeekday : DEFAULT_PAYDAY_WEEKDAY;
+}
+
+export async function lockPeriodAutomatically(
+  periodStart: string,
+  periodEnd: string
+): Promise<boolean> {
+  const existingLocked = await db
+    .select({ id: payrollRecords.id })
+    .from(payrollRecords)
+    .where(
+      and(
+        eq(payrollRecords.periodStart, periodStart),
+        eq(payrollRecords.periodEnd, periodEnd),
+        eq(payrollRecords.status, "LOCKED")
+      )
+    )
+    .limit(1);
+
+  if (existingLocked.length > 0) return false;
+
+  const periodAttendances = await db
+    .select()
+    .from(attendances)
+    .where(
+      and(gte(attendances.date, periodStart), lte(attendances.date, periodEnd))
+    );
+
+  // Jangan kunci minggu kosong yang tidak ada aktivitas absensi sama sekali
+  if (periodAttendances.length === 0) return false;
+
+  const [allEmployees, allMandors, openDebts] = await Promise.all([
+    db.select().from(employees).orderBy(asc(employees.fullName)),
+    db
+      .select()
+      .from(users)
+      .where(eq(users.role, "MANDOR"))
+      .orderBy(asc(users.fullName)),
+    db
+      .select()
+      .from(employeeDebts)
+      .where(
+        and(eq(employeeDebts.status, "OPEN"), gt(employeeDebts.remainingAmount, 0))
+      )
+      .orderBy(asc(employeeDebts.createdAt)),
+  ]);
+
+  const empStats = new Map<number, { days: Set<string>; overtime: number }>();
+  const mandorStats = new Map<number, { days: Set<string>; overtime: number }>();
+
+  for (const att of periodAttendances) {
+    if (att.subjectType === "EMPLOYEE" && att.employeeId) {
+      const cur = empStats.get(att.employeeId) || { days: new Set(), overtime: 0 };
+      cur.days.add(att.date);
+      cur.overtime += Number(att.overtimeHours || 0);
+      empStats.set(att.employeeId, cur);
+    } else if (att.subjectType === "MANDOR") {
+      const cur = mandorStats.get(att.mandorId) || { days: new Set(), overtime: 0 };
+      cur.days.add(att.date);
+      cur.overtime += Number(att.overtimeHours || 0);
+      mandorStats.set(att.mandorId, cur);
+    }
+  }
+
+  const debtMap = new Map<string, number>();
+  for (const d of openDebts) {
+    const key = `${d.subjectType}:${d.subjectId}`;
+    debtMap.set(key, (debtMap.get(key) || 0) + d.remainingAmount);
+  }
+
+  const now = new Date();
+  const debtSettlements: {
+    subjectType: "EMPLOYEE" | "MANDOR";
+    subjectId: number;
+    amountToDeduct: number;
+  }[] = [];
+
+  const rowsToInsert: (typeof payrollRecords.$inferInsert)[] = [];
+
+  for (const emp of allEmployees) {
+    const stat = empStats.get(emp.id);
+    const totalDays = stat ? stat.days.size : 0;
+    const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
+    const debtBalance = debtMap.get(`EMPLOYEE:${emp.id}`) || 0;
+    if (!emp.isActive && totalDays === 0 && debtBalance === 0) continue;
+    const gross = Math.round(
+      totalDays * emp.baseSalary + totalOvertimeHours * emp.overtimeRate
+    );
+    const actualDebtDeducted = Math.min(gross, debtBalance);
+    const totalSalary = Math.max(0, gross - actualDebtDeducted);
+    if (actualDebtDeducted > 0) {
+      debtSettlements.push({
+        subjectType: "EMPLOYEE",
+        subjectId: emp.id,
+        amountToDeduct: actualDebtDeducted,
+      });
+    }
+    rowsToInsert.push({
+      periodStart,
+      periodEnd,
+      subjectType: "EMPLOYEE",
+      subjectId: emp.id,
+      subjectName: emp.fullName,
+      totalDays,
+      totalOvertimeHours,
+      baseRateSnapshot: emp.baseSalary,
+      overtimeRateSnapshot: emp.overtimeRate,
+      allowance: 0,
+      deduction: actualDebtDeducted,
+      totalSalary,
+      status: "LOCKED",
+      lockedAt: now,
+    });
+  }
+
+  for (const m of allMandors) {
+    const stat = mandorStats.get(m.id);
+    const totalDays = stat ? stat.days.size : 0;
+    const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
+    const debtBalance = debtMap.get(`MANDOR:${m.id}`) || 0;
+    if (!m.isActive && totalDays === 0 && debtBalance === 0) continue;
+    const gross = Math.round(
+      totalDays * m.baseSalary + totalOvertimeHours * m.overtimeRate
+    );
+    const actualDebtDeducted = Math.min(gross, debtBalance);
+    const totalSalary = Math.max(0, gross - actualDebtDeducted);
+    if (actualDebtDeducted > 0) {
+      debtSettlements.push({
+        subjectType: "MANDOR",
+        subjectId: m.id,
+        amountToDeduct: actualDebtDeducted,
+      });
+    }
+    rowsToInsert.push({
+      periodStart,
+      periodEnd,
+      subjectType: "MANDOR",
+      subjectId: m.id,
+      subjectName: m.fullName,
+      totalDays,
+      totalOvertimeHours,
+      baseRateSnapshot: m.baseSalary,
+      overtimeRateSnapshot: m.overtimeRate,
+      allowance: 0,
+      deduction: actualDebtDeducted,
+      totalSalary,
+      status: "LOCKED",
+      lockedAt: now,
+    });
+  }
+
+  if (rowsToInsert.length === 0) return false;
+
+  try {
+    await db.insert(payrollRecords).values(rowsToInsert);
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === "23505") return false;
+    throw err;
+  }
+
+  for (const settlement of debtSettlements) {
+    let remainingToDeduct = settlement.amountToDeduct;
+    const openRows = await db
+      .select()
+      .from(employeeDebts)
+      .where(
+        and(
+          eq(employeeDebts.subjectType, settlement.subjectType),
+          eq(employeeDebts.subjectId, settlement.subjectId),
+          eq(employeeDebts.status, "OPEN"),
+          gt(employeeDebts.remainingAmount, 0)
+        )
+      )
+      .orderBy(asc(employeeDebts.createdAt));
+
+    for (const debtRow of openRows) {
+      if (remainingToDeduct <= 0) break;
+      const cut = Math.min(debtRow.remainingAmount, remainingToDeduct);
+      const nextRemaining = debtRow.remainingAmount - cut;
+      await db
+        .update(employeeDebts)
+        .set({
+          remainingAmount: nextRemaining,
+          status: nextRemaining === 0 ? "PAID" : "OPEN",
+          paidAt: nextRemaining === 0 ? now : null,
+        })
+        .where(eq(employeeDebts.id, debtRow.id));
+      remainingToDeduct -= cut;
+    }
+  }
+
+  return true;
+}
+
+export async function autoLockCompletedPayPeriods(): Promise<number> {
+  const paydayWeekday = await getPaydayWeekday();
+  const todayWib = getTodayWibDate();
+  let lockedCount = 0;
+
+  // Periksa hingga 2 periode mingguan terakhir yang sudah berakhir (endDate < todayWib)
+  for (const offset of [-2, -1]) {
+    const period = getWeeklyPayPeriodWib(paydayWeekday, offset);
+    if (period.end < todayWib) {
+      const didLock = await lockPeriodAutomatically(period.start, period.end);
+      if (didLock) lockedCount++;
+    }
+  }
+
+  return lockedCount;
+}
+
+export interface UnexportedPaydayAlert {
+  periodStart: string;
+  periodEnd: string;
+  isTodayPayday: boolean;
+  unexportedEmployees: number;
+  unexportedMandors: number;
+}
+
+export async function getUnexportedPaydayAlerts(): Promise<{
+  paydayWeekday: number;
+  alerts: UnexportedPaydayAlert[];
+}> {
+  const paydayWeekday = await getPaydayWeekday();
+  const todayWib = getTodayWibDate();
+  const alerts: UnexportedPaydayAlert[] = [];
+
+  const candidateOffsets: number[] = [-1];
+  const currentPeriod = getWeeklyPayPeriodWib(paydayWeekday, 0);
+  if (todayWib === currentPeriod.end) {
+    candidateOffsets.push(0);
+  }
+
+  for (const offset of candidateOffsets) {
+    const period = getWeeklyPayPeriodWib(paydayWeekday, offset);
+    const unexportedRows = await db
+      .select({
+        subjectType: attendances.subjectType,
+      })
+      .from(attendances)
+      .where(
+        and(
+          gte(attendances.date, period.start),
+          lte(attendances.date, period.end),
+          isNull(attendances.photoPurgeAt),
+          ne(attendances.photoUrl, "")
+        )
+      );
+
+    if (unexportedRows.length === 0) continue;
+
+    let unexportedEmployees = 0;
+    let unexportedMandors = 0;
+    for (const r of unexportedRows) {
+      if (r.subjectType === "EMPLOYEE") unexportedEmployees++;
+      else unexportedMandors++;
+    }
+
+    alerts.push({
+      periodStart: period.start,
+      periodEnd: period.end,
+      isTodayPayday: offset === 0,
+      unexportedEmployees,
+      unexportedMandors,
+    });
+  }
+
+  return { paydayWeekday, alerts };
+}

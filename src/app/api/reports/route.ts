@@ -3,6 +3,7 @@ import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { branches, dailyReports, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
+import { purgeExpiredPhotos } from "@/lib/photo-purge";
 import {
   deletePhotoFromStorage,
   resolvePhotoUrl,
@@ -37,10 +38,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Akun Mandor tidak aktif." }, { status: 403 });
     }
     conditions.push(eq(dailyReports.mandorId, session.userId));
-  } else if (branchIdParam && branchIdParam !== "ALL") {
-    const parsedBranch = Number(branchIdParam);
-    if (Number.isInteger(parsedBranch) && parsedBranch > 0) {
-      conditions.push(eq(dailyReports.branchId, parsedBranch));
+  } else {
+    await purgeExpiredPhotos().catch(() => {});
+    if (branchIdParam && branchIdParam !== "ALL") {
+      const parsedBranch = Number(branchIdParam);
+      if (Number.isInteger(parsedBranch) && parsedBranch > 0) {
+        conditions.push(eq(dailyReports.branchId, parsedBranch));
+      }
     }
   }
 
@@ -55,6 +59,7 @@ export async function GET(request: NextRequest) {
       summary: dailyReports.summary,
       issues: dailyReports.issues,
       photoUrl: dailyReports.photoUrl,
+      photoPurgeAt: dailyReports.photoPurgeAt,
       createdAt: dailyReports.createdAt,
     })
     .from(dailyReports)

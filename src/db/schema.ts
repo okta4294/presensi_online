@@ -14,6 +14,7 @@ import {
 export const userRoleEnum = pgEnum("user_role", ["ADMIN", "MANDOR"]);
 export const subjectTypeEnum = pgEnum("subject_type", ["EMPLOYEE", "MANDOR"]);
 export const payrollStatusEnum = pgEnum("payroll_status", ["DRAFT", "LOCKED"]);
+export const debtStatusEnum = pgEnum("debt_status", ["OPEN", "PAID"]);
 
 export const branches = pgTable("branches", {
   id: serial("id").primaryKey(),
@@ -65,6 +66,7 @@ export const attendances = pgTable("attendances", {
   overtimeHours: real("overtime_hours").default(0).notNull(),
   photoUrl: text("photo_url").notNull(),
   checkOutPhotoUrl: text("check_out_photo_url"),
+  photoPurgeAt: timestamp("photo_purge_at", { withTimezone: true }),
   notes: text("notes").default("").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
@@ -81,6 +83,7 @@ export const dailyReports = pgTable("daily_reports", {
   summary: text("summary").notNull(),
   issues: text("issues").default("").notNull(),
   photoUrl: text("photo_url"),
+  photoPurgeAt: timestamp("photo_purge_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -113,3 +116,22 @@ export const payrollRecords = pgTable(
     ),
   ]
 );
+
+export const employeeDebts = pgTable("employee_debts", {
+  id: serial("id").primaryKey(),
+  subjectType: subjectTypeEnum("subject_type").notNull(),
+  subjectId: integer("subject_id").notNull(),
+  amount: integer("amount").notNull(),
+  remainingAmount: integer("remaining_amount").notNull(),
+  notes: text("notes").default("").notNull(),
+  status: debtStatusEnum("status").default("OPEN").notNull(),
+  createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+});
+
+export const payrollSettings = pgTable("payroll_settings", {
+  id: integer("id").primaryKey(),
+  paydayWeekday: integer("payday_weekday").default(4).notNull(), // 0=Minggu .. 4=Kamis .. 6=Sabtu
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});

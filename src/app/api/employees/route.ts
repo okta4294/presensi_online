@@ -7,7 +7,7 @@ import { getSession } from "@/lib/auth";
 
 const createEmployeeSchema = z.object({
   fullName: z.string().trim().min(2, "Nama karyawan minimal 2 karakter."),
-  position: z.string().trim().min(1).default("Pekerja Lapangan"),
+  position: z.string().trim().min(1).default("Pekerja"),
   branchId: z.coerce.number().int().positive("Cabang tugas wajib dipilih."),
   baseSalary: z.coerce.number().int().min(0),
   overtimeRate: z.coerce.number().int().min(0),

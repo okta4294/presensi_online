@@ -3,6 +3,8 @@ import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 
 export const SESSION_COOKIE_NAME = "presensi_session";
+const SESSION_DURATION_DAYS = 365;
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * SESSION_DURATION_DAYS;
 
 export interface SessionPayload {
   userId: number;
@@ -42,7 +44,7 @@ export async function createSessionToken(payload: SessionPayload): Promise<strin
   return new SignJWT({ ...payload })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime("7d")
+    .setExpirationTime(`${SESSION_DURATION_DAYS}d`)
     .sign(getSecretKey());
 }
 
@@ -90,7 +92,8 @@ export async function setSessionCookie(payload: SessionPayload): Promise<void> {
     sameSite: "lax",
     secure: isSecureCookie(),
     path: "/",
-    maxAge: 60 * 60 * 24 * 7,
+    maxAge: SESSION_MAX_AGE_SECONDS,
+    expires: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000),
   });
 }
 

@@ -11,7 +11,7 @@ const createMandorSchema = z.object({
     .trim()
     .min(3, "Username minimal 3 karakter.")
     .regex(/^[a-zA-Z0-9._-]+$/, "Username hanya boleh huruf, angka, titik, atau garis bawah."),
-  password: z.string().min(6, "Password minimal 6 karakter."),
+  password: z.string().min(1, "Password minimal 1 karakter."),
   fullName: z.string().trim().min(2, "Nama lengkap minimal 2 karakter."),
   branchId: z.coerce.number().int().positive("Cabang tugas wajib dipilih."),
   baseSalary: z.coerce.number().int().min(0),
@@ -31,7 +31,7 @@ const updateMandorSchema = z.object({
   baseSalary: z.coerce.number().int().min(0).optional(),
   overtimeRate: z.coerce.number().int().min(0).optional(),
   isActive: z.boolean().optional(),
-  newPassword: z.string().min(6, "Password baru minimal 6 karakter.").optional(),
+  newPassword: z.string().min(1, "Password baru minimal 1 karakter.").optional(),
 });
 
 export async function GET() {

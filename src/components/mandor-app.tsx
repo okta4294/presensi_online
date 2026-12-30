@@ -55,6 +55,7 @@ interface AttendanceItem {
   checkOutAt: string | null;
   overtimeHours: number;
   photoUrl: string;
+  checkOutPhotoUrl: string | null;
   notes: string;
 }
 
@@ -80,7 +81,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
   // Attendance form state
   const [subjectType, setSubjectType] = useState<"EMPLOYEE" | "MANDOR">("EMPLOYEE");
   const [employeeId, setEmployeeId] = useState("");
-  const [actionType, setActionType] = useState<"CHECK_IN" | "CHECK_OUT">("CHECK_IN");
+  const [actionType, setActionType] = useState<"CHECK_IN" | "OVERTIME">("CHECK_IN");
   const [overtimeHours, setOvertimeHours] = useState("");
   const [notes, setNotes] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -182,7 +183,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
           ? "Foto absensi diperbarui dengan foto baru (waktu absen asli tetap dipertahankan)."
           : actionType === "CHECK_IN"
           ? "Absen masuk tersimpan dengan waktu server WIB."
-          : "Absen pulang tersimpan dengan waktu server WIB.",
+          : "Absen lembur tersimpan dengan waktu server WIB.",
       });
       setPhotoFile(null);
       if (photoPreview) URL.revokeObjectURL(photoPreview);
@@ -492,7 +493,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                             {blocked
                               ? actionType === "CHECK_IN"
                                 ? " — Sudah Absen Masuk"
-                                : " — Sudah Absen Pulang"
+                                : " — Sudah Absen Lembur"
                               : ""}
                           </option>
                         );
@@ -516,31 +517,32 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   </button>
                   <button
                     type="button"
-                    aria-pressed={actionType === "CHECK_OUT"}
-                    onClick={() => setActionType("CHECK_OUT")}
+                    aria-pressed={actionType === "OVERTIME"}
+                    onClick={() => setActionType("OVERTIME")}
                     className={`h-11 rounded-lg border text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer ${
-                      actionType === "CHECK_OUT"
+                      actionType === "OVERTIME"
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-input bg-card text-foreground hover:bg-secondary/60"
                     }`}
                   >
-                    Absen Pulang
+                    Absen Lembur
                   </button>
                 </div>
 
-                {actionType === "CHECK_OUT" && (
+                {actionType === "OVERTIME" && (
                   <div className="space-y-1.5">
-                    <Label htmlFor="overtimeHours">Jam Lembur (opsional)</Label>
+                    <Label htmlFor="overtimeHours">Jam Lembur</Label>
                     <Input
                       id="overtimeHours"
                       type="number"
-                      min="0"
+                      min="0.5"
                       max="16"
                       step="0.5"
                       inputMode="decimal"
-                      placeholder="Contoh: 2 (kosongkan jika tidak lembur)"
+                      placeholder="Contoh: 2"
                       value={overtimeHours}
                       onChange={(e) => setOvertimeHours(e.target.value)}
+                      required
                     />
                   </div>
                 )}
@@ -578,7 +580,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
 
                 {subjectType === "MANDOR" && mandorAlreadyDone && (
                   <p className="rounded-lg border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning">
-                    Anda sudah tercatat {actionType === "CHECK_IN" ? "absen masuk" : "absen pulang"}{" "}
+                    Anda sudah tercatat {actionType === "CHECK_IN" ? "absen masuk" : "absen lembur"}{" "}
                     hari ini. Hapus data di Riwayat jika ada kesalahan foto.
                   </p>
                 )}
@@ -602,7 +604,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   ) : (
                     <>
                       <UserCheck className="h-4 w-4" />
-                      Simpan {actionType === "CHECK_IN" ? "Absen Masuk" : "Absen Pulang"}
+                      Simpan {actionType === "CHECK_IN" ? "Absen Masuk" : "Absen Lembur"}
                     </>
                   )}
                 </Button>
@@ -662,10 +664,11 @@ export function MandorApp({ user }: { user: MandorUser }) {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label>Foto Progres Kamera Langsung (opsional)</Label>
+                  <Label>Foto Progres + GPS Kamera Langsung (opsional)</Label>
                   <LiveCameraCapture
                     branchName={user.branchName}
                     subjectLabel={`Laporan: ${user.fullName}`}
+                    includeGps
                     defaultFacingMode="environment"
                     previewUrl={reportPhotoPreview}
                     sizeKb={reportPhotoKb}
@@ -724,23 +727,29 @@ export function MandorApp({ user }: { user: MandorUser }) {
                 {attendances.slice(0, 30).map((att) => (
                   <Card key={att.id}>
                     <CardContent className="flex items-start gap-3 p-3.5">
-                      <button
-                        type="button"
-                        onClick={() => setLightboxUrl(att.photoUrl)}
-                        aria-label={`Lihat foto absensi ${
-                          att.subjectType === "EMPLOYEE"
-                            ? att.employeeName || "karyawan"
-                            : att.mandorName
-                        }`}
-                        className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-                      >
-                        <img
-                          src={att.photoUrl}
-                          alt="Foto absen"
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
-                      </button>
+                      {att.photoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxUrl(att.photoUrl)}
+                          aria-label={`Lihat foto absensi ${
+                            att.subjectType === "EMPLOYEE"
+                              ? att.employeeName || "karyawan"
+                              : att.mandorName
+                          }`}
+                          className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+                        >
+                          <img
+                            src={att.photoUrl}
+                            alt="Foto absen"
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary px-1 text-center text-[10px] text-muted-foreground">
+                          Foto dihapus
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <p className="truncate text-sm font-semibold text-foreground">
@@ -777,13 +786,22 @@ export function MandorApp({ user }: { user: MandorUser }) {
                           </Badge>
                           {att.checkOutAt && (
                             <Badge variant="secondary">
-                              Pulang {formatWibTime(att.checkOutAt)}
+                              Lembur {formatWibTime(att.checkOutAt)}
                             </Badge>
                           )}
                           {att.overtimeHours > 0 && (
                             <Badge variant="warning">
-                              Lembur {att.overtimeHours} jam
+                              {att.overtimeHours} jam
                             </Badge>
+                          )}
+                          {att.checkOutPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxUrl(att.checkOutPhotoUrl)}
+                              className="text-xs font-semibold text-primary underline underline-offset-2 cursor-pointer"
+                            >
+                              Foto Lembur
+                            </button>
                           )}
                         </div>
                         {att.notes && (

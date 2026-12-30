@@ -24,7 +24,7 @@ export function getUploadsBucket(): Files {
 }
 
 const ALLOWED_TYPES = new Set(["image/webp", "image/jpeg", "image/png"]);
-const MAX_UPLOAD_BYTES = 500 * 1024; // 500 KB batas setelah kompresi di browser
+const MAX_UPLOAD_BYTES = 1024 * 1024; // 1 MB batas setelah kompresi di browser
 
 export async function uploadPhotoToStorage(
   fileBuffer: Buffer,
@@ -35,7 +35,7 @@ export async function uploadPhotoToStorage(
     throw new Error("Format foto harus WebP, JPEG, atau PNG.");
   }
   if (fileBuffer.byteLength > MAX_UPLOAD_BYTES) {
-    throw new Error("Ukuran foto melebihi batas 500 KB setelah kompresi.");
+    throw new Error("Ukuran foto melebihi batas 1 MB setelah kompresi.");
   }
 
   if (!isObjectStorageConfigured()) {
@@ -81,6 +81,28 @@ export async function resolvePhotoUrl(
 
   const files = getUploadsBucket();
   return files.url(storedKeyOrUrl, { expiresIn: 3600 });
+}
+
+export async function fetchPhotoBuffer(
+  storedKeyOrUrl: string | null | undefined
+): Promise<Buffer | null> {
+  if (!storedKeyOrUrl) return null;
+  try {
+    if (storedKeyOrUrl.startsWith("data:")) {
+      const commaIdx = storedKeyOrUrl.indexOf(",");
+      if (commaIdx === -1) return null;
+      return Buffer.from(storedKeyOrUrl.slice(commaIdx + 1), "base64");
+    }
+    const url = await resolvePhotoUrl(storedKeyOrUrl);
+    if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+      return null;
+    }
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    return Buffer.from(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
 }
 
 export async function deletePhotoFromStorage(

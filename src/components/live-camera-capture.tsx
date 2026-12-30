@@ -1,16 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Camera, Loader2, SwitchCamera, X } from "lucide-react";
+import { Camera, Loader2, MapPin, SwitchCamera, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   captureAndWatermarkFromVideo,
   type CompressedPhotoResult,
 } from "@/lib/image-compress";
 
+interface GpsSnapshot {
+  lat: number;
+  lon: number;
+  location: string | null;
+}
+
 interface LiveCameraCaptureProps {
   branchName: string;
   subjectLabel?: string;
+  includeGps?: boolean;
   defaultFacingMode?: "environment" | "user";
   previewUrl: string;
   sizeKb: number;
@@ -23,6 +30,7 @@ interface LiveCameraCaptureProps {
 export function LiveCameraCapture({
   branchName,
   subjectLabel,
+  includeGps = false,
   defaultFacingMode = "environment",
   previewUrl,
   sizeKb,
@@ -33,6 +41,7 @@ export function LiveCameraCapture({
 }: LiveCameraCaptureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const gpsPromiseRef = useRef<Promise<GpsSnapshot | null> | null>(null);
 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [facingMode, setFacingMode] = useState<"environment" | "user">(
@@ -41,6 +50,50 @@ export function LiveCameraCapture({
   const [starting, setStarting] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [gpsStatus, setGpsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [gpsInfo, setGpsInfo] = useState<GpsSnapshot | null>(null);
+
+  function fetchGpsSnapshot(): Promise<GpsSnapshot | null> {
+    if (!includeGps || typeof navigator === "undefined" || !navigator.geolocation) {
+      setGpsStatus("error");
+      return Promise.resolve(null);
+    }
+    setGpsStatus("loading");
+    const promise = new Promise<GpsSnapshot | null>((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = pos.coords.latitude;
+          const lon = pos.coords.longitude;
+          let location: string | null = null;
+          try {
+            const res = await fetch(
+              `/api/geocode/reverse?lat=${encodeURIComponent(
+                lat.toFixed(6)
+              )}&lon=${encodeURIComponent(lon.toFixed(6))}`
+            );
+            if (res.ok) {
+              const data = (await res.json()) as { location?: string | null };
+              location = data.location || null;
+            }
+          } catch {
+            // Abaikan jika reverse geocode gagal, koordinat tetap ditampilkan
+          }
+          const snap: GpsSnapshot = { lat, lon, location };
+          setGpsInfo(snap);
+          setGpsStatus("ready");
+          resolve(snap);
+        },
+        () => {
+          setGpsInfo(null);
+          setGpsStatus("error");
+          resolve(null);
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+      );
+    });
+    gpsPromiseRef.current = promise;
+    return promise;
+  }
 
   function stopStream() {
     if (streamRef.current) {
@@ -73,6 +126,9 @@ export function LiveCameraCapture({
     stopStream();
     setStarting(true);
     setCameraOpen(true);
+    if (includeGps) {
+      void fetchGpsSnapshot();
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -105,9 +161,31 @@ export function LiveCameraCapture({
     setCapturing(true);
     setLocalError("");
     try {
+      let extraLines: string[] | undefined;
+      if (includeGps) {
+        const snap =
+          gpsInfo ??
+          (gpsPromiseRef.current
+            ? await Promise.race([
+                gpsPromiseRef.current,
+                new Promise<null>((r) => setTimeout(() => r(null), 3000)),
+              ])
+            : await fetchGpsSnapshot());
+
+        if (snap) {
+          extraLines = [`GPS: ${snap.lat.toFixed(6)}, ${snap.lon.toFixed(6)}`];
+          if (snap.location) {
+            extraLines.push(snap.location);
+          }
+        } else {
+          extraLines = ["GPS: Lokasi tidak tersedia"];
+        }
+      }
+
       const result = await captureAndWatermarkFromVideo(videoRef.current, {
         branchName,
         subjectLabel,
+        extraLines,
       });
       stopStream();
       setCameraOpen(false);
@@ -162,6 +240,20 @@ export function LiveCameraCapture({
               </div>
             )}
           </div>
+          {includeGps && (
+            <div className="flex items-center gap-1.5 border-t border-border bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" />
+              <span className="truncate">
+                {gpsStatus === "loading"
+                  ? "Mencari koordinat GPS & lokasi..."
+                  : gpsStatus === "ready" && gpsInfo
+                  ? `${gpsInfo.lat.toFixed(6)}, ${gpsInfo.lon.toFixed(6)}${
+                      gpsInfo.location ? ` • ${gpsInfo.location}` : ""
+                    }`
+                  : "GPS tidak aktif (foto tetap dapat diambil)"}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-2 bg-card p-2.5">
             <Button
               type="button"
