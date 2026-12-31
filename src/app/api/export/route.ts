@@ -511,8 +511,14 @@ export async function GET(request: NextRequest) {
 
     const lockedMap = new Map(lockedPayroll.map((p) => [p.subjectId, p]));
     const debtMap = new Map<number, number>();
+    const debtInstallmentMap = new Map<number, number>();
     for (const d of openDebts) {
+      const installment = Math.ceil(d.remainingAmount / Math.max(1, d.remainingTenor));
       debtMap.set(d.subjectId, (debtMap.get(d.subjectId) || 0) + d.remainingAmount);
+      debtInstallmentMap.set(
+        d.subjectId,
+        (debtInstallmentMap.get(d.subjectId) || 0) + installment
+      );
     }
 
     const personMap = new Map<
@@ -571,7 +577,8 @@ export async function GET(request: NextRequest) {
         const otHours = Math.round(stat.otHours * 10) / 10;
         const gross = Math.round(days * stat.baseRate + otHours * stat.otRate);
         const debtBalance = debtMap.get(subjectId) || 0;
-        const debtCut = Math.min(gross, debtBalance);
+        const debtInstallment = debtInstallmentMap.get(subjectId) || 0;
+        const debtCut = Math.min(gross, debtInstallment);
         const netPay = Math.max(0, gross - debtCut);
         return {
           name: stat.name,

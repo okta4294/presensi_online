@@ -11,7 +11,18 @@ const createDebtSchema = z.object({
   subjectType: z.enum(["EMPLOYEE", "MANDOR"]),
   subjectId: z.coerce.number().int().positive("Pilih karyawan atau mandor terlebih dahulu."),
   amount: z.coerce.number().int().positive("Jumlah bon/hutang harus lebih dari 0."),
+  tenor: z.coerce
+    .number()
+    .int()
+    .min(1, "Tenor minimal 1 kali gajian.")
+    .max(52, "Tenor maksimal 52 kali gajian.")
+    .default(1),
   notes: z.string().trim().max(250).optional().default(""),
+});
+
+const settleDebtSchema = z.object({
+  id: z.coerce.number().int().positive("ID bon tidak valid."),
+  mode: z.enum(["OUTSIDE_PAYROLL", "PAYROLL"]),
 });
 
 export async function GET() {
@@ -76,7 +87,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { subjectType, subjectId, amount, notes } = parsed.data;
+  const { subjectType, subjectId, amount, tenor, notes } = parsed.data;
 
   if (subjectType === "EMPLOYEE") {
     const [emp] = await db
@@ -105,6 +116,8 @@ export async function POST(request: NextRequest) {
       subjectId,
       amount,
       remainingAmount: amount,
+      tenor,
+      remainingTenor: tenor,
       notes,
       status: "OPEN",
       createdBy: session.userId,
@@ -144,4 +157,67 @@ export async function DELETE(request: NextRequest) {
 
   await db.delete(employeeDebts).where(eq(employeeDebts.id, id));
   return NextResponse.json({ ok: true, id });
+}
+
+export async function PATCH(request: NextRequest) {
+  const session = await getSession();
+  if (!session || session.role !== "ADMIN") {
+    return NextResponse.json({ error: "Akses ditolak." }, { status: 403 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Format JSON tidak valid." }, { status: 400 });
+  }
+
+  const parsed = settleDebtSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || "Data pelunasan tidak valid." },
+      { status: 400 }
+    );
+  }
+
+  const { id, mode } = parsed.data;
+
+  const [existing] = await db
+    .select()
+    .from(employeeDebts)
+    .where(eq(employeeDebts.id, id))
+    .limit(1);
+
+  if (!existing) {
+    return NextResponse.json({ error: "Data bon tidak ditemukan." }, { status: 404 });
+  }
+
+  if (existing.status === "PAID" || existing.remainingAmount <= 0) {
+    return NextResponse.json({ error: "Bon ini sudah berstatus lunas." }, { status: 409 });
+  }
+
+  if (mode === "OUTSIDE_PAYROLL") {
+    const [updated] = await db
+      .update(employeeDebts)
+      .set({
+        remainingAmount: 0,
+        remainingTenor: 0,
+        status: "PAID",
+        paidAt: new Date(),
+      })
+      .where(eq(employeeDebts.id, id))
+      .returning();
+
+    return NextResponse.json({ debt: updated, mode });
+  }
+
+  const [updated] = await db
+    .update(employeeDebts)
+    .set({
+      remainingTenor: 1,
+    })
+    .where(eq(employeeDebts.id, id))
+    .returning();
+
+  return NextResponse.json({ debt: updated, mode });
 }

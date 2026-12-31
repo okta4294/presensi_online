@@ -21,6 +21,7 @@ interface PayrollRow {
   allowance: number;
   deduction: number;
   debtBalance: number;
+  debtInstallment: number;
   debtDeduction: number;
   totalSalary: number;
   status: "DRAFT" | "LOCKED";
@@ -58,6 +59,7 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
         allowance: r.allowance,
         deduction: r.deduction,
         debtBalance: 0,
+        debtInstallment: 0,
         debtDeduction: 0,
         totalSalary: r.totalSalary,
         status: "LOCKED",
@@ -89,9 +91,12 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
   ]);
 
   const debtMap = new Map<string, number>();
+  const debtInstallmentMap = new Map<string, number>();
   for (const d of openDebts) {
     const key = `${d.subjectType}:${d.subjectId}`;
+    const installment = Math.ceil(d.remainingAmount / Math.max(1, d.remainingTenor));
     debtMap.set(key, (debtMap.get(key) || 0) + d.remainingAmount);
+    debtInstallmentMap.set(key, (debtInstallmentMap.get(key) || 0) + installment);
   }
 
   const empStats = new Map<number, { days: Set<string>; overtime: number }>();
@@ -118,11 +123,12 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
     const totalDays = stat ? stat.days.size : 0;
     const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
     const debtBalance = debtMap.get(`EMPLOYEE:${emp.id}`) || 0;
+    const debtInstallment = debtInstallmentMap.get(`EMPLOYEE:${emp.id}`) || 0;
     if (!emp.isActive && totalDays === 0 && debtBalance === 0) continue;
     const grossSalary = Math.round(
       totalDays * emp.baseSalary + totalOvertimeHours * emp.overtimeRate
     );
-    const debtDeduction = Math.min(grossSalary, debtBalance);
+    const debtDeduction = Math.min(grossSalary, debtInstallment);
     const totalSalary = Math.max(0, grossSalary - debtDeduction);
     items.push({
       subjectType: "EMPLOYEE",
@@ -136,6 +142,7 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
       allowance: 0,
       deduction: 0,
       debtBalance,
+      debtInstallment,
       debtDeduction,
       totalSalary,
       status: "DRAFT",
@@ -148,11 +155,12 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
     const totalDays = stat ? stat.days.size : 0;
     const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
     const debtBalance = debtMap.get(`MANDOR:${m.id}`) || 0;
+    const debtInstallment = debtInstallmentMap.get(`MANDOR:${m.id}`) || 0;
     if (!m.isActive && totalDays === 0 && debtBalance === 0) continue;
     const grossSalary = Math.round(
       totalDays * m.baseSalary + totalOvertimeHours * m.overtimeRate
     );
-    const debtDeduction = Math.min(grossSalary, debtBalance);
+    const debtDeduction = Math.min(grossSalary, debtInstallment);
     const totalSalary = Math.max(0, grossSalary - debtDeduction);
     items.push({
       subjectType: "MANDOR",
@@ -166,6 +174,7 @@ async function computePayroll(startDate: string, endDate: string): Promise<{
       allowance: 0,
       deduction: 0,
       debtBalance,
+      debtInstallment,
       debtDeduction,
       totalSalary,
       status: "DRAFT",
@@ -276,7 +285,7 @@ export async function POST(request: NextRequest) {
         allowance
     );
     const availableForDebt = Math.max(0, grossWithAllowance - extraDeduction);
-    const actualDebtDeducted = Math.min(availableForDebt, item.debtBalance);
+    const actualDebtDeducted = Math.min(availableForDebt, item.debtInstallment);
     const totalDeduction = extraDeduction + actualDebtDeducted;
     const totalSalary = Math.max(0, grossWithAllowance - totalDeduction);
 
@@ -337,12 +346,18 @@ export async function POST(request: NextRequest) {
 
     for (const debtRow of openRows) {
       if (remainingToDeduct <= 0) break;
-      const cut = Math.min(debtRow.remainingAmount, remainingToDeduct);
+      const scheduled = Math.ceil(
+        debtRow.remainingAmount / Math.max(1, debtRow.remainingTenor)
+      );
+      const cut = Math.min(scheduled, debtRow.remainingAmount, remainingToDeduct);
       const nextRemaining = debtRow.remainingAmount - cut;
+      const nextRemainingTenor =
+        nextRemaining === 0 ? 0 : Math.max(1, debtRow.remainingTenor - 1);
       await db
         .update(employeeDebts)
         .set({
           remainingAmount: nextRemaining,
+          remainingTenor: nextRemainingTenor,
           status: nextRemaining === 0 ? "PAID" : "OPEN",
           paidAt: nextRemaining === 0 ? now : null,
         })

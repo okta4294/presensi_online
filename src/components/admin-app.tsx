@@ -102,6 +102,7 @@ interface PayrollItem {
   allowance: number;
   deduction: number;
   debtBalance: number;
+  debtInstallment: number;
   debtDeduction: number;
   totalSalary: number;
   status: "DRAFT" | "LOCKED";
@@ -116,6 +117,8 @@ interface DebtItem {
   subjectRole: string;
   amount: number;
   remainingAmount: number;
+  tenor: number;
+  remainingTenor: number;
   notes: string;
   status: "OPEN" | "PAID";
   createdAt: string;
@@ -167,9 +170,12 @@ export function AdminApp({
   const [debts, setDebts] = useState<DebtItem[]>([]);
   const [debtTarget, setDebtTarget] = useState<string>("");
   const [debtAmount, setDebtAmount] = useState<string>("");
+  const [debtTenor, setDebtTenor] = useState<string>("1");
   const [debtNotes, setDebtNotes] = useState<string>("");
   const [savingDebt, setSavingDebt] = useState(false);
   const [deletingDebtId, setDeletingDebtId] = useState<number | null>(null);
+  const [settlingDebt, setSettlingDebt] = useState<DebtItem | null>(null);
+  const [settlingMode, setSettlingMode] = useState<"OUTSIDE_PAYROLL" | "PAYROLL" | null>(null);
   const [unexportedAlerts, setUnexportedAlerts] = useState<UnexportedPaydayAlert[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -520,8 +526,12 @@ export function AdminApp({
     const [subjectType, idStr] = debtTarget.split(":");
     const subjectId = Number(idStr);
     const amount = Number(debtAmount);
-    if (!subjectId || !amount || amount <= 0) {
-      setNotice({ type: "err", text: "Pilih penerima dan masukkan nominal bon yang valid." });
+    const tenor = Math.floor(Number(debtTenor) || 0);
+    if (!subjectId || !amount || amount <= 0 || tenor < 1 || tenor > 52) {
+      setNotice({
+        type: "err",
+        text: "Pilih penerima, masukkan nominal bon, dan tenor antara 1 sampai 52 kali gajian.",
+      });
       return;
     }
 
@@ -535,6 +545,7 @@ export function AdminApp({
           subjectType,
           subjectId,
           amount,
+          tenor,
           notes: debtNotes,
         }),
       });
@@ -544,16 +555,54 @@ export function AdminApp({
         return;
       }
       setDebtAmount("");
+      setDebtTenor("1");
       setDebtNotes("");
       setNotice({
         type: "ok",
-        text: "Bon/hutang berhasil dicatat dan langsung memotong estimasi gaji periode aktif.",
+        text:
+          tenor > 1
+            ? `Bon/hutang berhasil dicatat dengan tenor ${tenor}x gajian.`
+            : "Bon/hutang berhasil dicatat dan langsung memotong estimasi gaji periode aktif.",
       });
       await Promise.all([loadMasterData(), loadOperationalData()]);
     } catch {
       setNotice({ type: "err", text: "Koneksi gagal saat menyimpan bon/hutang." });
     } finally {
       setSavingDebt(false);
+    }
+  }
+
+  async function handleSettleDebt(
+    debt: DebtItem,
+    mode: "OUTSIDE_PAYROLL" | "PAYROLL"
+  ) {
+    if (settlingMode !== null) return;
+    setNotice(null);
+    setSettlingMode(mode);
+    try {
+      const res = await fetch("/api/debts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: debt.id, mode }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setNotice({ type: "err", text: d.error || "Gagal melunasi bon." });
+        return;
+      }
+      setSettlingDebt(null);
+      setNotice({
+        type: "ok",
+        text:
+          mode === "OUTSIDE_PAYROLL"
+            ? `Bon ${debt.subjectName} telah ditandai lunas (bayar di luar gaji).`
+            : `Sisa tenor bon ${debt.subjectName} diubah ke 1x gajian agar langsung dipotong penuh dari gaji periode ini.`,
+      });
+      await Promise.all([loadMasterData(), loadOperationalData()]);
+    } catch {
+      setNotice({ type: "err", text: "Koneksi gagal saat melunasi bon." });
+    } finally {
+      setSettlingMode(null);
     }
   }
 
@@ -616,7 +665,7 @@ export function AdminApp({
         adj.allowance
     );
     const availableForDebt = Math.max(0, grossWithAllowance - adj.deduction);
-    const debtCut = Math.min(availableForDebt, item.debtBalance);
+    const debtCut = Math.min(availableForDebt, item.debtInstallment);
     const net = Math.max(0, grossWithAllowance - adj.deduction - debtCut);
     return sum + net;
   }, 0);
@@ -655,7 +704,7 @@ export function AdminApp({
               </div>
             </div>
           </div>
-          <Button variant="outline" size="sm" onClick={handleLogout}>
+          <Button variant="outline" size="sm" className="shrink-0" onClick={handleLogout}>
             <LogOut className="h-4 w-4" />
             Keluar
           </Button>
@@ -784,7 +833,15 @@ export function AdminApp({
 
         {(tab === "absensi" || tab === "laporan" || tab === "payroll") && (
           <Card>
-            <CardContent className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
+            <CardContent
+              className={`grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 ${
+                tab === "absensi"
+                  ? "lg:grid-cols-5"
+                  : tab === "laporan"
+                  ? "sm:grid-cols-3"
+                  : ""
+              }`}
+            >
               <div className="space-y-1">
                 <Label htmlFor="startDate">Dari Tanggal</Label>
                 <Input
@@ -1066,7 +1123,7 @@ export function AdminApp({
                       value={String(paydayWeekday)}
                       onChange={(e) => handleChangePaydayWeekday(Number(e.target.value))}
                       disabled={savingPayday}
-                      className="w-48"
+                      className="w-full sm:w-48"
                     >
                       {WEEKDAY_LABELS_ID.map((label, idx) => (
                         <option key={label} value={idx}>
@@ -1112,7 +1169,7 @@ export function AdminApp({
             <Card>
               <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <CardTitle>Hitung Gaji Harian, Lembur & Potongan Bon</CardTitle>
                     <Badge variant={payrollLocked ? "default" : "warning"}>
                       {payrollLocked ? "Terkunci (Arsip)" : "Draft Perhitungan"}
@@ -1160,7 +1217,7 @@ export function AdminApp({
                             adj.allowance
                         );
                         const availableForDebt = Math.max(0, grossWithAllowance - adj.deduction);
-                        const autoDebtCut = Math.min(availableForDebt, item.debtBalance);
+                        const autoDebtCut = Math.min(availableForDebt, item.debtInstallment);
                         const remainingAfterPay = Math.max(0, item.debtBalance - autoDebtCut);
                         const netSalary = payrollLocked
                           ? item.totalSalary
@@ -1309,6 +1366,33 @@ export function AdminApp({
                       />
                     </div>
                     <div className="space-y-1">
+                      <Label htmlFor="debtTenor">Panjang Tenor (kali gajian)</Label>
+                      <Input
+                        id="debtTenor"
+                        type="number"
+                        min="1"
+                        max="52"
+                        step="1"
+                        placeholder="1"
+                        value={debtTenor}
+                        onChange={(e) => setDebtTenor(e.target.value)}
+                        required
+                      />
+                      {Number(debtAmount) > 0 && Math.floor(Number(debtTenor)) > 1 && (
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          Estimasi cicilan:{" "}
+                          <strong className="text-foreground">
+                            {formatRupiah(
+                              Math.ceil(
+                                Number(debtAmount) / Math.max(1, Math.floor(Number(debtTenor)))
+                              )
+                            )}
+                          </strong>{" "}
+                          / gajian ({Math.floor(Number(debtTenor))}x gajian)
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
                       <Label htmlFor="debtNotes">Catatan (opsional)</Label>
                       <Input
                         id="debtNotes"
@@ -1338,7 +1422,8 @@ export function AdminApp({
                 <CardHeader>
                   <CardTitle>Daftar Bon / Hutang ({debts.length})</CardTitle>
                   <CardDescription>
-                    Bon berstatus Belum Lunas otomatis dipotong saat Admin mengunci periode payroll.
+                    Bon berstatus Belum Lunas otomatis dipotong sesuai cicilan tenor setiap periode
+                    gajian, atau dapat dilunasi langsung oleh Admin.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2.5">
@@ -1347,57 +1432,96 @@ export function AdminApp({
                       Belum ada catatan bon atau hutang.
                     </p>
                   ) : (
-                    debts.map((debt) => (
-                      <div
-                        key={debt.id}
-                        className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-foreground">
-                              {debt.subjectName}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              ({debt.subjectRole})
-                            </span>
-                            <Badge variant={debt.status === "OPEN" ? "warning" : "default"}>
-                              {debt.status === "OPEN" ? "Belum Lunas" : "Lunas"}
-                            </Badge>
+                    debts.map((debt) => {
+                      const nextInstallment =
+                        debt.status === "OPEN" && debt.remainingAmount > 0
+                          ? Math.ceil(debt.remainingAmount / Math.max(1, debt.remainingTenor))
+                          : 0;
+                      return (
+                        <div
+                          key={debt.id}
+                          className="flex flex-col gap-2 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-foreground">
+                                {debt.subjectName}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                ({debt.subjectRole})
+                              </span>
+                              <Badge variant={debt.status === "OPEN" ? "warning" : "default"}>
+                                {debt.status === "OPEN" ? "Belum Lunas" : "Lunas"}
+                              </Badge>
+                              <Badge variant="secondary">
+                                Tenor {debt.tenor}x
+                                {debt.status === "OPEN" ? ` (sisa ${debt.remainingTenor}x)` : ""}
+                              </Badge>
+                            </div>
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              Nominal:{" "}
+                              <strong className="text-foreground">
+                                {formatRupiah(debt.amount)}
+                              </strong>{" "}
+                              • Sisa:{" "}
+                              <strong
+                                className={
+                                  debt.remainingAmount > 0
+                                    ? "text-destructive"
+                                    : "text-foreground"
+                                }
+                              >
+                                {formatRupiah(debt.remainingAmount)}
+                              </strong>
+                              {nextInstallment > 0 && (
+                                <>
+                                  {" "}
+                                  • Cicilan:{" "}
+                                  <strong className="text-foreground">
+                                    {formatRupiah(nextInstallment)}/gajian
+                                  </strong>
+                                </>
+                              )}{" "}
+                              • {formatWibDateShort(debt.createdAt.slice(0, 10))}
+                            </p>
+                            {debt.notes && (
+                              <p className="text-xs text-muted-foreground">
+                                Catatan: {debt.notes}
+                              </p>
+                            )}
                           </div>
-                          <p className="text-xs text-muted-foreground tabular-nums">
-                            Nominal: <strong className="text-foreground">{formatRupiah(debt.amount)}</strong>{" "}
-                            • Sisa:{" "}
-                            <strong
-                              className={
-                                debt.remainingAmount > 0 ? "text-destructive" : "text-foreground"
-                              }
-                            >
-                              {formatRupiah(debt.remainingAmount)}
-                            </strong>{" "}
-                            • {formatWibDateShort(debt.createdAt.slice(0, 10))}
-                          </p>
-                          {debt.notes && (
-                            <p className="text-xs text-muted-foreground">Catatan: {debt.notes}</p>
+                          {debt.status === "OPEN" && (
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setSettlingDebt(debt)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Lunaskan
+                              </Button>
+                              {debt.remainingAmount === debt.amount && (
+                                <Button
+                                  type="button"
+                                  variant="destructive"
+                                  size="sm"
+                                  disabled={deletingDebtId === debt.id}
+                                  onClick={() => handleDeleteDebt(debt)}
+                                >
+                                  {deletingDebtId === debt.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  )}
+                                  Hapus
+                                </Button>
+                              )}
+                            </div>
                           )}
                         </div>
-                        {debt.status === "OPEN" && debt.remainingAmount === debt.amount && (
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            disabled={deletingDebtId === debt.id}
-                            onClick={() => handleDeleteDebt(debt)}
-                          >
-                            {deletingDebtId === debt.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" />
-                            )}
-                            Hapus
-                          </Button>
-                        )}
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </CardContent>
               </Card>
@@ -1679,7 +1803,7 @@ export function AdminApp({
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           <Select
-                            className="h-9 w-40 text-xs"
+                            className="h-9 w-full text-xs sm:w-40"
                             value={m.branchId || ""}
                             onChange={(e) =>
                               handleChangeMandorBranch(m, Number(e.target.value))
@@ -1731,6 +1855,98 @@ export function AdminApp({
         state={confirmState}
         onClose={() => setConfirmState(null)}
       />
+
+      {settlingDebt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => settlingMode === null && setSettlingDebt(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Lunaskan Bon — {settlingDebt.subjectName}
+                </h3>
+                <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                  Sisa hutang:{" "}
+                  <strong className="text-destructive">
+                    {formatRupiah(settlingDebt.remainingAmount)}
+                  </strong>{" "}
+                  • Sisa tenor: {settlingDebt.remainingTenor}x gajian
+                </p>
+              </div>
+              <button
+                type="button"
+                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                disabled={settlingMode !== null}
+                onClick={() => setSettlingDebt(null)}
+                aria-label="Tutup dialog pelunasan"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              <Button
+                type="button"
+                className="h-auto w-full flex-col items-start gap-0.5 py-3 text-left whitespace-normal"
+                disabled={settlingMode !== null}
+                onClick={() => handleSettleDebt(settlingDebt, "OUTSIDE_PAYROLL")}
+              >
+                <span className="flex items-center gap-1.5 font-semibold">
+                  {settlingMode === "OUTSIDE_PAYROLL" ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
+                  Bayar di Luar Gaji (Lunas Sekarang)
+                </span>
+                <span className="text-xs font-normal leading-relaxed opacity-90">
+                  Sisa hutang langsung menjadi Rp 0 (bayar tunai/transfer) dan tidak memotong gaji
+                  minggu ini.
+                </span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                className="h-auto w-full flex-col items-start gap-0.5 py-3 text-left whitespace-normal"
+                disabled={settlingMode !== null || settlingDebt.remainingTenor <= 1}
+                onClick={() => handleSettleDebt(settlingDebt, "PAYROLL")}
+              >
+                <span className="flex items-center gap-1.5 font-semibold">
+                  {settlingMode === "PAYROLL" ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : (
+                    <Wallet className="h-4 w-4 shrink-0" />
+                  )}
+                  Potong dari Gaji Periode Ini
+                </span>
+                <span className="text-xs font-normal leading-relaxed text-muted-foreground">
+                  {settlingDebt.remainingTenor <= 1
+                    ? "Hutang ini sudah dijadwalkan dipotong penuh pada gajian periode ini."
+                    : "Sisa tenor diubah ke 1x agar seluruh sisa hutang langsung dipotong dari gaji minggu ini."}
+                </span>
+              </Button>
+            </div>
+
+            <div className="mt-4 flex justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={settlingMode !== null}
+                onClick={() => setSettlingDebt(null)}
+              >
+                Batal
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

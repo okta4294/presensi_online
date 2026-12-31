@@ -123,6 +123,8 @@ export const employeeDebts = pgTable("employee_debts", {
   subjectId: integer("subject_id").notNull(),
   amount: integer("amount").notNull(),
   remainingAmount: integer("remaining_amount").notNull(),
+  tenor: integer("tenor").default(1).notNull(),
+  remainingTenor: integer("remaining_tenor").default(1).notNull(),
   notes: text("notes").default("").notNull(),
   status: debtStatusEnum("status").default("OPEN").notNull(),
   createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),

@@ -116,6 +116,12 @@ export async function POST(request: NextRequest) {
 
     let photoUrl: string | null = null;
     if (photo instanceof File && photo.size > 0) {
+      if (photo.size > 1024 * 1024) {
+        return NextResponse.json(
+          { error: "Ukuran foto melebihi batas 1 MB." },
+          { status: 400 }
+        );
+      }
       const arrayBuffer = await photo.arrayBuffer();
       const uploaded = await uploadPhotoToStorage(
         Buffer.from(arrayBuffer),

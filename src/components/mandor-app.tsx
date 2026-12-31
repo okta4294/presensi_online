@@ -761,22 +761,24 @@ export function MandorApp({ user }: { user: MandorUser }) {
                             <span className="text-xs text-muted-foreground tabular-nums">
                               {formatWibDateShort(att.date)}
                             </span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="h-9 w-9 text-muted-foreground hover:text-destructive"
-                              disabled={deletingAttId === att.id}
-                              onClick={() => handleDeleteAttendance(att)}
-                              aria-label="Hapus absensi"
-                              title="Hapus absensi untuk input ulang"
-                            >
-                              {deletingAttId === att.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="h-3.5 w-3.5" />
-                              )}
-                            </Button>
+                            {att.date === today && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-9 w-9 text-muted-foreground hover:text-destructive"
+                                disabled={deletingAttId === att.id}
+                                onClick={() => handleDeleteAttendance(att)}
+                                aria-label="Hapus absensi"
+                                title="Hapus absensi untuk input ulang"
+                              >
+                                {deletingAttId === att.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">

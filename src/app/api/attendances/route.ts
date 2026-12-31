@@ -174,7 +174,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const overtimeHours = Math.max(0, Number(overtimeRaw || 0) || 0);
+    const rawOvertimeNumber = Number(overtimeRaw || 0);
+    if (!Number.isFinite(rawOvertimeNumber) || rawOvertimeNumber < 0 || rawOvertimeNumber > 16) {
+      return NextResponse.json(
+        { error: "Jam lembur harus berupa angka antara 0 sampai 16 jam per hari." },
+        { status: 400 }
+      );
+    }
+    const overtimeHours = Math.round(rawOvertimeNumber * 10) / 10;
     if (isOvertime && overtimeHours <= 0) {
       return NextResponse.json(
         { error: "Masukkan jumlah jam lembur terlebih dahulu." },
@@ -184,6 +191,12 @@ export async function POST(request: NextRequest) {
 
     if (!(photo instanceof File) || photo.size === 0) {
       return NextResponse.json({ error: "Foto absensi wajib diambil." }, { status: 400 });
+    }
+    if (photo.size > 1024 * 1024) {
+      return NextResponse.json(
+        { error: "Ukuran foto melebihi batas 1 MB." },
+        { status: 400 }
+      );
     }
 
     const now = new Date();
@@ -336,6 +349,12 @@ export async function DELETE(request: NextRequest) {
     }
     if (record.mandorId !== session.userId) {
       return NextResponse.json({ error: "Anda hanya bisa menghapus absensi yang Anda catat." }, { status: 403 });
+    }
+    if (record.date !== getTodayWibDate(new Date())) {
+      return NextResponse.json(
+        { error: "Mandor hanya dapat menghapus absensi hari ini. Hubungi Admin untuk perubahan data lama." },
+        { status: 403 }
+      );
     }
   }
 
