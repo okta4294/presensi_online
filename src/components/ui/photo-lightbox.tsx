@@ -16,48 +16,66 @@ export function PhotoLightbox({
   maxWidthClass = "max-w-2xl",
   onClose,
 }: PhotoLightboxProps) {
-  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
-    if (!src) return;
-    const prevFocused = document.activeElement as HTMLElement | null;
-    closeBtnRef.current?.focus();
+    const dialog = dialogRef.current;
+    if (!dialog) return;
 
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        onClose();
-      } else if (e.key === "Tab") {
-        e.preventDefault();
-        closeBtnRef.current?.focus();
-      }
+    if (src) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      prevFocused?.focus();
+  }, [src]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
     };
-  }, [src, onClose]);
+
+    let pressedOutside = false;
+    const onPointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+    };
+
+    dialog.addEventListener("pointerdown", onPointerDown);
+    dialog.addEventListener("pointerup", onPointerUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", onPointerDown);
+      dialog.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [src]);
 
   if (!src) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: "any" } as Record<string, string>)}
       aria-label={alt}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-      onClick={onClose}
+      onClose={onClose}
+      className={`m-auto max-h-[90dvh] w-[calc(100%-2rem)] ${maxWidthClass} overflow-hidden rounded-xl border-0 bg-card p-2 shadow-xl backdrop:bg-black/80`}
     >
-      <div
-        className={`relative max-h-[90dvh] ${maxWidthClass} overflow-hidden rounded-xl bg-card p-2`}
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="relative">
         <button
-          ref={closeBtnRef}
           type="button"
-          onClick={onClose}
+          autoFocus
+          onClick={() => dialogRef.current?.close()}
           aria-label="Tutup pratinjau foto"
-          className="absolute right-3 top-3 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
+          className="absolute right-1.5 top-1.5 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
         >
           <X className="h-5 w-5" />
         </button>
@@ -67,6 +85,6 @@ export function PhotoLightbox({
           className="max-h-[82dvh] w-full rounded-lg object-contain"
         />
       </div>
-    </div>
+    </dialog>
   );
 }

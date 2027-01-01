@@ -11,6 +11,7 @@ interface MapPickerProps {
   latitude: number | null;
   longitude: number | null;
   onChange: (lat: number, lng: number, suggestedAddress?: string) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 interface SearchResult {
@@ -22,7 +23,7 @@ interface SearchResult {
 
 const DEFAULT_CENTER: [number, number] = [-6.2088, 106.8456]; // Jakarta default
 
-export function MapPicker({ latitude, longitude, onChange }: MapPickerProps) {
+export function MapPicker({ latitude, longitude, onChange, onBusyChange }: MapPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const suppressMoveRef = useRef(false);
@@ -32,6 +33,16 @@ export function MapPicker({ latitude, longitude, onChange }: MapPickerProps) {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [locating, setLocating] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+
+  useEffect(() => {
+    onBusyChange?.(searching || locating);
+  }, [searching, locating, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   // Initialize Leaflet map once on mount (client-only, zero React-19 wrapper issues)
   useEffect(() => {

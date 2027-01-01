@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { attendances, branches, employees, users } from "@/db/schema";
+import { branches, employees, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
 
 const createEmployeeSchema = z.object({
@@ -66,7 +66,11 @@ export async function GET(request: NextRequest) {
       .from(employees)
       .leftJoin(branches, eq(employees.branchId, branches.id))
       .where(
-        and(eq(employees.isActive, true), eq(employees.branchId, mandor.branchId))
+        and(
+          eq(employees.isActive, true),
+          isNull(employees.deletedAt),
+          eq(employees.branchId, mandor.branchId)
+        )
       )
       .orderBy(asc(employees.fullName));
 
@@ -79,12 +83,13 @@ export async function GET(request: NextRequest) {
         .select(baseSelect)
         .from(employees)
         .leftJoin(branches, eq(employees.branchId, branches.id))
-        .where(eq(employees.isActive, true))
+        .where(and(eq(employees.isActive, true), isNull(employees.deletedAt)))
         .orderBy(asc(employees.fullName))
     : await db
         .select(baseSelect)
         .from(employees)
         .leftJoin(branches, eq(employees.branchId, branches.id))
+        .where(isNull(employees.deletedAt))
         .orderBy(asc(employees.fullName));
 
   return NextResponse.json({ employees: list });
@@ -187,25 +192,13 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: "ID karyawan tidak valid." }, { status: 400 });
   }
 
-  const used = await db
-    .select({ id: attendances.id })
-    .from(attendances)
-    .where(eq(attendances.employeeId, id))
-    .limit(1);
-
-  if (used.length > 0) {
-    return NextResponse.json(
-      {
-        error:
-          "Karyawan tidak bisa dihapus karena sudah memiliki riwayat absensi. Gunakan tombol Arsipkan agar riwayat tetap aman.",
-      },
-      { status: 409 }
-    );
-  }
-
   const [deleted] = await db
-    .delete(employees)
-    .where(eq(employees.id, id))
+    .update(employees)
+    .set({
+      isActive: false,
+      deletedAt: new Date(),
+    })
+    .where(and(eq(employees.id, id), isNull(employees.deletedAt)))
     .returning({ id: employees.id });
 
   if (!deleted) {

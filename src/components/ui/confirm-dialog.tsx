@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 
 export interface ConfirmState {
@@ -17,65 +17,82 @@ interface ConfirmDialogProps {
 }
 
 export function ConfirmDialog({ state, onClose }: ConfirmDialogProps) {
-  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
 
   useEffect(() => {
-    if (!state) return;
-    const prevFocused = document.activeElement as HTMLElement | null;
-    cancelBtnRef.current?.focus();
+    const dialog = dialogRef.current;
+    if (!dialog) return;
 
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        onClose();
-      } else if (e.key === "Tab") {
-        const focusables = [cancelBtnRef.current, confirmBtnRef.current].filter(
-          Boolean
-        ) as HTMLElement[];
-        if (focusables.length < 2) return;
-        e.preventDefault();
-        const nextIdx = document.activeElement === focusables[0] ? 1 : 0;
-        focusables[nextIdx].focus();
-      }
+    if (state) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      prevFocused?.focus();
+  }, [state]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
     };
-  }, [state, onClose]);
+
+    let pressedOutside = false;
+    const onPointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+    };
+
+    dialog.addEventListener("pointerdown", onPointerDown);
+    dialog.addEventListener("pointerup", onPointerUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", onPointerDown);
+      dialog.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [state]);
 
   if (!state) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onClose}
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: "any" } as Record<string, string>)}
+      aria-labelledby={titleId}
+      onClose={onClose}
+      className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-border bg-card p-5 text-foreground shadow-lg backdrop:bg-black/60"
     >
-      <div
-        className="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-lg space-y-4"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="space-y-4">
         <div className="space-y-1.5">
-          <h2 id="confirm-dialog-title" className="text-base font-bold text-foreground">
+          <h1 id={titleId} className="text-base font-bold text-foreground">
             {state.title}
-          </h2>
+          </h1>
           <p className="text-sm text-muted-foreground">{state.message}</p>
         </div>
         <div className="flex justify-end gap-2">
-          <Button ref={cancelBtnRef} type="button" variant="outline" onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            autoFocus
+            onClick={() => dialogRef.current?.close()}
+          >
             Batal
           </Button>
           <Button
-            ref={confirmBtnRef}
             type="button"
             variant={state.destructive ? "destructive" : "default"}
             onClick={() => {
               const fn = state.onConfirm;
-              onClose();
+              dialogRef.current?.close();
               fn();
             }}
           >
@@ -83,6 +100,6 @@ export function ConfirmDialog({ state, onClose }: ConfirmDialogProps) {
           </Button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

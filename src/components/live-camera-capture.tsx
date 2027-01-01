@@ -25,6 +25,7 @@ interface LiveCameraCaptureProps {
   retakeLabel: string;
   onCapture: (result: CompressedPhotoResult) => void;
   onError?: (message: string) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export function LiveCameraCapture({
@@ -38,6 +39,7 @@ export function LiveCameraCapture({
   retakeLabel,
   onCapture,
   onError,
+  onBusyChange,
 }: LiveCameraCaptureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -52,6 +54,19 @@ export function LiveCameraCapture({
   const [localError, setLocalError] = useState("");
   const [gpsStatus, setGpsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [gpsInfo, setGpsInfo] = useState<GpsSnapshot | null>(null);
+
+  const isGpsLoading = includeGps && gpsStatus === "loading";
+  const isMediaBusy = cameraOpen || starting || capturing || isGpsLoading;
+
+  useEffect(() => {
+    onBusyChange?.(isMediaBusy);
+  }, [isMediaBusy, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   function fetchGpsSnapshot(): Promise<GpsSnapshot | null> {
     if (!includeGps || typeof navigator === "undefined" || !navigator.geolocation) {
@@ -242,10 +257,14 @@ export function LiveCameraCapture({
           </div>
           {includeGps && (
             <div className="flex items-center gap-1.5 border-t border-border bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
-              <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" />
+              {gpsStatus === "loading" ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+              ) : (
+                <MapPin className="h-3.5 w-3.5 shrink-0 text-primary" />
+              )}
               <span className="truncate">
                 {gpsStatus === "loading"
-                  ? "Mencari koordinat GPS & lokasi..."
+                  ? "Mencari koordinat GPS & alamat..."
                   : gpsStatus === "ready" && gpsInfo
                   ? `${gpsInfo.lat.toFixed(6)}, ${gpsInfo.lon.toFixed(6)}${
                       gpsInfo.location ? ` • ${gpsInfo.location}` : ""
@@ -259,12 +278,17 @@ export function LiveCameraCapture({
               type="button"
               className="flex-1"
               onClick={handleSnap}
-              disabled={starting || capturing}
+              disabled={starting || capturing || isGpsLoading}
             >
               {capturing ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Memproses...
+                  Memproses Foto...
+                </>
+              ) : isGpsLoading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Mengambil Lokasi...
                 </>
               ) : (
                 <>

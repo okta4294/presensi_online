@@ -68,6 +68,7 @@ export function AdminBranchesTab({
   const [newBranchLng, setNewBranchLng] = useState<number | null>(null);
   const [savingBranch, setSavingBranch] = useState(false);
   const [deletingBranchId, setDeletingBranchId] = useState<number | null>(null);
+  const [mapBusy, setMapBusy] = useState(false);
 
   function resetBranchForm() {
     setEditingBranchId(null);
@@ -248,6 +249,7 @@ export function AdminBranchesTab({
                   latitude={newBranchLat}
                   longitude={newBranchLng}
                   onChange={handleMapPick}
+                  onBusyChange={setMapBusy}
                 />
                 <div className="rounded-lg border border-border bg-secondary/60 px-3 py-2 text-xs tabular-nums">
                   {newBranchLat !== null && newBranchLng !== null ? (
@@ -262,11 +264,16 @@ export function AdminBranchesTab({
                 </div>
               </div>
               <div className="flex gap-2">
-                <Button type="submit" className="flex-1" disabled={savingBranch}>
+                <Button type="submit" className="flex-1" disabled={savingBranch || mapBusy}>
                   {savingBranch ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       {editingBranchId ? "Memperbarui..." : "Menyimpan..."}
+                    </>
+                  ) : mapBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Mengambil Lokasi...
                     </>
                   ) : editingBranchId ? (
                     <>

@@ -98,6 +98,8 @@ export function MandorApp({ user }: { user: MandorUser }) {
   const [reportPhotoKb, setReportPhotoKb] = useState(0);
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportFeedback, setReportFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [attendanceMediaBusy, setAttendanceMediaBusy] = useState(false);
+  const [reportMediaBusy, setReportMediaBusy] = useState(false);
 
   // Lightbox & delete states
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -548,7 +550,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                 )}
 
                 <div className="space-y-1.5">
-                  <Label>Bukti Foto Kamera Langsung (Watermark Otomatis)</Label>
+                  <Label>Bukti Foto + GPS Kamera Langsung (Watermark Otomatis)</Label>
                   <LiveCameraCapture
                     branchName={user.branchName}
                     subjectLabel={
@@ -558,6 +560,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                         ? `Karyawan: ${employees.find((x) => String(x.id) === employeeId)?.fullName}`
                         : undefined
                     }
+                    includeGps
                     defaultFacingMode={subjectType === "MANDOR" ? "user" : "environment"}
                     previewUrl={photoPreview}
                     sizeKb={photoSizeKb}
@@ -565,6 +568,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                     retakeLabel="Ambil Ulang Foto Kamera"
                     onCapture={handleAttendanceCapture}
                     onError={(msg) => setFeedback({ type: "err", text: msg })}
+                    onBusyChange={setAttendanceMediaBusy}
                   />
                 </div>
 
@@ -591,6 +595,8 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   className="w-full"
                   disabled={
                     submitting ||
+                    attendanceMediaBusy ||
+                    !photoFile ||
                     !user.branchId ||
                     (subjectType === "MANDOR" && mandorAlreadyDone) ||
                     selectedEmpBlocked
@@ -600,6 +606,11 @@ export function MandorApp({ user }: { user: MandorUser }) {
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Mengirim Absensi...
+                    </>
+                  ) : attendanceMediaBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Memproses Foto & Lokasi...
                     </>
                   ) : (
                     <>
@@ -676,6 +687,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                     retakeLabel="Ambil Ulang Foto Progres"
                     onCapture={handleReportCapture}
                     onError={(msg) => setReportFeedback({ type: "err", text: msg })}
+                    onBusyChange={setReportMediaBusy}
                   />
                 </div>
 
@@ -683,12 +695,17 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   type="submit"
                   size="lg"
                   className="w-full"
-                  disabled={reportSubmitting || !user.branchId}
+                  disabled={reportSubmitting || reportMediaBusy || !user.branchId}
                 >
                   {reportSubmitting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Mengirim Laporan...
+                    </>
+                  ) : reportMediaBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Memproses Foto & Lokasi...
                     </>
                   ) : (
                     "Kirim Laporan Harian"

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { branches, users } from "@/db/schema";
@@ -54,7 +54,7 @@ export async function GET() {
     })
     .from(users)
     .leftJoin(branches, eq(users.branchId, branches.id))
-    .where(eq(users.role, "MANDOR"))
+    .where(and(eq(users.role, "MANDOR"), isNull(users.deletedAt)))
     .orderBy(asc(users.fullName));
 
   return NextResponse.json({ mandors: list });
@@ -182,4 +182,48 @@ export async function PATCH(request: NextRequest) {
   }
 
   return NextResponse.json({ mandor: updated });
+}
+
+export async function DELETE(request: NextRequest) {
+  const session = await getSession();
+  if (!session || session.role !== "ADMIN") {
+    return NextResponse.json({ error: "Akses ditolak." }, { status: 403 });
+  }
+
+  const idParam = request.nextUrl.searchParams.get("id");
+  let id = idParam ? Number(idParam) : NaN;
+  if (!Number.isInteger(id) || id <= 0) {
+    try {
+      const body = await request.json();
+      id = Number(body?.id);
+    } catch {
+      id = NaN;
+    }
+  }
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return NextResponse.json({ error: "ID mandor tidak valid." }, { status: 400 });
+  }
+
+  const [existing] = await db
+    .select({ id: users.id, username: users.username })
+    .from(users)
+    .where(and(eq(users.id, id), eq(users.role, "MANDOR"), isNull(users.deletedAt)))
+    .limit(1);
+
+  if (!existing) {
+    return NextResponse.json({ error: "Mandor tidak ditemukan." }, { status: 404 });
+  }
+
+  const archivedUsername = `${existing.username}__deleted_${existing.id}_${Date.now()}`;
+  await db
+    .update(users)
+    .set({
+      isActive: false,
+      deletedAt: new Date(),
+      username: archivedUsername,
+    })
+    .where(and(eq(users.id, existing.id), eq(users.role, "MANDOR")));
+
+  return NextResponse.json({ ok: true, id: existing.id });
 }

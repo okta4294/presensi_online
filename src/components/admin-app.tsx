@@ -199,6 +199,8 @@ export function AdminApp({
   const [memberOvertime, setMemberOvertime] = useState("25000");
   const [savingMember, setSavingMember] = useState(false);
   const [deletingEmployeeId, setDeletingEmployeeId] = useState<number | null>(null);
+  const [deletingMandorId, setDeletingMandorId] = useState<number | null>(null);
+  const [deletingAttendanceId, setDeletingAttendanceId] = useState<number | null>(null);
 
   async function loadMasterData() {
     const [bRes, eRes, mRes, dRes, statusRes] = await Promise.all([
@@ -440,8 +442,8 @@ export function AdminApp({
   function handleDeleteEmployee(emp: Employee) {
     if (deletingEmployeeId !== null) return;
     setConfirmState({
-      title: "Hapus Karyawan Permanen?",
-      message: `Hapus karyawan "${emp.fullName}" secara permanen? Karyawan yang sudah memiliki riwayat absensi tidak akan bisa dihapus.`,
+      title: "Hapus Karyawan?",
+      message: `Hapus karyawan "${emp.fullName}" dari daftar? Riwayat absensi yang sudah tercatat akan tetap tersimpan.`,
       confirmLabel: "Hapus Karyawan",
       destructive: true,
       onConfirm: async () => {
@@ -465,6 +467,70 @@ export function AdminApp({
           setNotice({ type: "err", text: "Koneksi gagal saat menghapus karyawan." });
         } finally {
           setDeletingEmployeeId(null);
+        }
+      },
+    });
+  }
+
+  function handleDeleteMandor(m: Mandor) {
+    if (deletingMandorId !== null) return;
+    setConfirmState({
+      title: "Hapus Akun Mandor?",
+      message: `Hapus mandor "${m.fullName}" (@${m.username}) dari daftar? Akun akan dinonaktifkan, username bisa dipakai ulang, dan riwayat absensi yang sudah tercatat tetap tersimpan.`,
+      confirmLabel: "Hapus Mandor",
+      destructive: true,
+      onConfirm: async () => {
+        setNotice(null);
+        setDeletingMandorId(m.id);
+        try {
+          const res = await fetch(`/api/mandors?id=${m.id}`, {
+            method: "DELETE",
+          });
+          const d = await res.json();
+          if (!res.ok) {
+            setNotice({ type: "err", text: d.error || "Gagal menghapus mandor." });
+            return;
+          }
+          if (editingMember?.role === "MANDOR" && editingMember.id === m.id) {
+            resetMemberForm("Pekerja");
+          }
+          setNotice({ type: "ok", text: `Mandor "${m.fullName}" berhasil dihapus.` });
+          await loadMasterData();
+        } catch {
+          setNotice({ type: "err", text: "Koneksi gagal saat menghapus mandor." });
+        } finally {
+          setDeletingMandorId(null);
+        }
+      },
+    });
+  }
+
+  function handleDeleteAttendance(att: Attendance) {
+    if (deletingAttendanceId !== null) return;
+    const personName = att.subjectType === "EMPLOYEE" ? att.employeeName || "Karyawan" : att.mandorName;
+    setConfirmState({
+      title: "Hapus Data Absensi?",
+      message: `Hapus catatan absensi "${personName}" pada ${formatWibDateShort(att.date)} beserta fotonya? Data yang dihapus tidak dapat dikembalikan.`,
+      confirmLabel: "Hapus Absensi",
+      destructive: true,
+      onConfirm: async () => {
+        setNotice(null);
+        setDeletingAttendanceId(att.id);
+        try {
+          const res = await fetch(`/api/attendances?id=${att.id}`, {
+            method: "DELETE",
+          });
+          const d = await res.json();
+          if (!res.ok) {
+            setNotice({ type: "err", text: d.error || "Gagal menghapus data absensi." });
+            return;
+          }
+          setNotice({ type: "ok", text: `Absensi "${personName}" berhasil dihapus.` });
+          await loadOperationalData();
+        } catch {
+          setNotice({ type: "err", text: "Koneksi gagal saat menghapus absensi." });
+        } finally {
+          setDeletingAttendanceId(null);
         }
       },
     });
@@ -961,7 +1027,8 @@ export function AdminApp({
                       <th className="py-2.5 pr-3">Cabang (Snapshot)</th>
                       <th className="py-2.5 pr-3">Masuk / Lembur</th>
                       <th className="py-2.5 pr-3">Lembur</th>
-                      <th className="py-2.5">Foto</th>
+                      <th className="py-2.5 pr-3">Foto</th>
+                      <th className="py-2.5 text-right">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/70">
@@ -994,7 +1061,7 @@ export function AdminApp({
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="py-3">
+                        <td className="py-3 pr-3">
                           {!a.photoUrl && !a.checkOutPhotoUrl ? (
                             <span className="text-xs text-muted-foreground">
                               Foto sudah dihapus
@@ -1030,6 +1097,22 @@ export function AdminApp({
                               )}
                             </div>
                           )}
+                        </td>
+                        <td className="py-3 text-right">
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={deletingAttendanceId === a.id}
+                            onClick={() => handleDeleteAttendance(a)}
+                          >
+                            {deletingAttendanceId === a.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                            Hapus
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -1832,6 +1915,20 @@ export function AdminApp({
                             onClick={() => handleToggleMandor(m)}
                           >
                             {m.isActive ? "Nonaktifkan" : "Aktifkan"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={deletingMandorId === m.id}
+                            onClick={() => handleDeleteMandor(m)}
+                          >
+                            {deletingMandorId === m.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                            Hapus
                           </Button>
                         </div>
                       </div>

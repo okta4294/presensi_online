@@ -7,12 +7,7 @@ export async function middleware(request: NextRequest) {
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api/auth/login") ||
-    pathname.startsWith("/api/health") ||
-    pathname.startsWith("/icons/") ||
-    pathname === "/logo.png" ||
-    pathname === "/sw.js" ||
-    pathname === "/manifest.webmanifest" ||
-    pathname === "/favicon.ico"
+    pathname.startsWith("/api/health")
   ) {
     return NextResponse.next();
   }

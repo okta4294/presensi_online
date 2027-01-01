@@ -36,6 +36,7 @@ export const users = pgTable("users", {
   baseSalary: integer("base_salary").default(0).notNull(),
   overtimeRate: integer("overtime_rate").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -47,6 +48,7 @@ export const employees = pgTable("employees", {
   baseSalary: integer("base_salary").default(0).notNull(),
   overtimeRate: integer("overtime_rate").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

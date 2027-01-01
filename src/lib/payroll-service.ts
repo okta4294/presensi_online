@@ -12,6 +12,149 @@ import { getTodayWibDate, getWeeklyPayPeriodWib } from "@/lib/utils";
 
 const DEFAULT_PAYDAY_WEEKDAY = 4; // Kamis
 
+export interface PayrollRow {
+  subjectType: "EMPLOYEE" | "MANDOR";
+  subjectId: number;
+  subjectName: string;
+  positionOrRole: string;
+  totalDays: number;
+  totalOvertimeHours: number;
+  baseRate: number;
+  overtimeRate: number;
+  allowance: number;
+  deduction: number;
+  debtBalance: number;
+  debtInstallment: number;
+  debtDeduction: number;
+  totalSalary: number;
+  status: "DRAFT" | "LOCKED";
+  lockedAt: string | null;
+}
+
+export async function computeDraftPayrollRows(
+  periodStart: string,
+  periodEnd: string,
+  preloadedAttendances?: (typeof attendances.$inferSelect)[]
+): Promise<PayrollRow[]> {
+  const [allEmployees, allMandors, periodAttendances, openDebts] = await Promise.all([
+    db.select().from(employees).orderBy(asc(employees.fullName)),
+    db
+      .select()
+      .from(users)
+      .where(eq(users.role, "MANDOR"))
+      .orderBy(asc(users.fullName)),
+    preloadedAttendances
+      ? Promise.resolve(preloadedAttendances)
+      : db
+          .select()
+          .from(attendances)
+          .where(
+            and(gte(attendances.date, periodStart), lte(attendances.date, periodEnd))
+          ),
+    db
+      .select()
+      .from(employeeDebts)
+      .where(
+        and(eq(employeeDebts.status, "OPEN"), gt(employeeDebts.remainingAmount, 0))
+      )
+      .orderBy(asc(employeeDebts.createdAt)),
+  ]);
+
+  const debtMap = new Map<string, number>();
+  const debtInstallmentMap = new Map<string, number>();
+  for (const d of openDebts) {
+    const key = `${d.subjectType}:${d.subjectId}`;
+    const installment = Math.ceil(d.remainingAmount / Math.max(1, d.remainingTenor));
+    debtMap.set(key, (debtMap.get(key) || 0) + d.remainingAmount);
+    debtInstallmentMap.set(key, (debtInstallmentMap.get(key) || 0) + installment);
+  }
+
+  const empStats = new Map<number, { days: Set<string>; overtime: number }>();
+  const mandorStats = new Map<number, { days: Set<string>; overtime: number }>();
+
+  for (const att of periodAttendances) {
+    if (att.subjectType === "EMPLOYEE" && att.employeeId) {
+      const cur = empStats.get(att.employeeId) || { days: new Set(), overtime: 0 };
+      cur.days.add(att.date);
+      cur.overtime += Number(att.overtimeHours || 0);
+      empStats.set(att.employeeId, cur);
+    } else if (att.subjectType === "MANDOR") {
+      const cur = mandorStats.get(att.mandorId) || { days: new Set(), overtime: 0 };
+      cur.days.add(att.date);
+      cur.overtime += Number(att.overtimeHours || 0);
+      mandorStats.set(att.mandorId, cur);
+    }
+  }
+
+  const items: PayrollRow[] = [];
+
+  for (const emp of allEmployees) {
+    const stat = empStats.get(emp.id);
+    const totalDays = stat ? stat.days.size : 0;
+    const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
+    const debtBalance = debtMap.get(`EMPLOYEE:${emp.id}`) || 0;
+    const debtInstallment = debtInstallmentMap.get(`EMPLOYEE:${emp.id}`) || 0;
+    if (!emp.isActive && totalDays === 0 && debtBalance === 0) continue;
+    const grossSalary = Math.round(
+      totalDays * emp.baseSalary + totalOvertimeHours * emp.overtimeRate
+    );
+    const debtDeduction = Math.min(grossSalary, debtInstallment);
+    const totalSalary = Math.max(0, grossSalary - debtDeduction);
+    items.push({
+      subjectType: "EMPLOYEE",
+      subjectId: emp.id,
+      subjectName: emp.fullName,
+      positionOrRole: emp.position,
+      totalDays,
+      totalOvertimeHours,
+      baseRate: emp.baseSalary,
+      overtimeRate: emp.overtimeRate,
+      allowance: 0,
+      deduction: 0,
+      debtBalance,
+      debtInstallment,
+      debtDeduction,
+      totalSalary,
+      status: "DRAFT",
+      lockedAt: null,
+    });
+  }
+
+  for (const m of allMandors) {
+    const stat = mandorStats.get(m.id);
+    const totalDays = stat ? stat.days.size : 0;
+    const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
+    const debtBalance = debtMap.get(`MANDOR:${m.id}`) || 0;
+    const debtInstallment = debtInstallmentMap.get(`MANDOR:${m.id}`) || 0;
+    if (!m.isActive && totalDays === 0 && debtBalance === 0) continue;
+    const grossSalary = Math.round(
+      totalDays * m.baseSalary + totalOvertimeHours * m.overtimeRate
+    );
+    const debtDeduction = Math.min(grossSalary, debtInstallment);
+    const totalSalary = Math.max(0, grossSalary - debtDeduction);
+    items.push({
+      subjectType: "MANDOR",
+      subjectId: m.id,
+      subjectName: m.fullName,
+      positionOrRole: "Mandor",
+      totalDays,
+      totalOvertimeHours,
+      baseRate: m.baseSalary,
+      overtimeRate: m.overtimeRate,
+      allowance: 0,
+      deduction: 0,
+      debtBalance,
+      debtInstallment,
+      debtDeduction,
+      totalSalary,
+      status: "DRAFT",
+      lockedAt: null,
+    });
+  }
+
+  return items;
+}
+
 export async function getPaydayWeekday(): Promise<number> {
   const [row] = await db
     .select({ paydayWeekday: payrollSettings.paydayWeekday })
@@ -49,47 +192,11 @@ export async function lockPeriodAutomatically(
   // Jangan kunci minggu kosong yang tidak ada aktivitas absensi sama sekali
   if (periodAttendances.length === 0) return false;
 
-  const [allEmployees, allMandors, openDebts] = await Promise.all([
-    db.select().from(employees).orderBy(asc(employees.fullName)),
-    db
-      .select()
-      .from(users)
-      .where(eq(users.role, "MANDOR"))
-      .orderBy(asc(users.fullName)),
-    db
-      .select()
-      .from(employeeDebts)
-      .where(
-        and(eq(employeeDebts.status, "OPEN"), gt(employeeDebts.remainingAmount, 0))
-      )
-      .orderBy(asc(employeeDebts.createdAt)),
-  ]);
-
-  const empStats = new Map<number, { days: Set<string>; overtime: number }>();
-  const mandorStats = new Map<number, { days: Set<string>; overtime: number }>();
-
-  for (const att of periodAttendances) {
-    if (att.subjectType === "EMPLOYEE" && att.employeeId) {
-      const cur = empStats.get(att.employeeId) || { days: new Set(), overtime: 0 };
-      cur.days.add(att.date);
-      cur.overtime += Number(att.overtimeHours || 0);
-      empStats.set(att.employeeId, cur);
-    } else if (att.subjectType === "MANDOR") {
-      const cur = mandorStats.get(att.mandorId) || { days: new Set(), overtime: 0 };
-      cur.days.add(att.date);
-      cur.overtime += Number(att.overtimeHours || 0);
-      mandorStats.set(att.mandorId, cur);
-    }
-  }
-
-  const debtMap = new Map<string, number>();
-  const debtInstallmentMap = new Map<string, number>();
-  for (const d of openDebts) {
-    const key = `${d.subjectType}:${d.subjectId}`;
-    const installment = Math.ceil(d.remainingAmount / Math.max(1, d.remainingTenor));
-    debtMap.set(key, (debtMap.get(key) || 0) + d.remainingAmount);
-    debtInstallmentMap.set(key, (debtInstallmentMap.get(key) || 0) + installment);
-  }
+  const draftRows = await computeDraftPayrollRows(
+    periodStart,
+    periodEnd,
+    periodAttendances
+  );
 
   const now = new Date();
   const debtSettlements: {
@@ -98,81 +205,31 @@ export async function lockPeriodAutomatically(
     amountToDeduct: number;
   }[] = [];
 
-  const rowsToInsert: (typeof payrollRecords.$inferInsert)[] = [];
-
-  for (const emp of allEmployees) {
-    const stat = empStats.get(emp.id);
-    const totalDays = stat ? stat.days.size : 0;
-    const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
-    const debtBalance = debtMap.get(`EMPLOYEE:${emp.id}`) || 0;
-    const debtInstallment = debtInstallmentMap.get(`EMPLOYEE:${emp.id}`) || 0;
-    if (!emp.isActive && totalDays === 0 && debtBalance === 0) continue;
-    const gross = Math.round(
-      totalDays * emp.baseSalary + totalOvertimeHours * emp.overtimeRate
-    );
-    const actualDebtDeducted = Math.min(gross, debtInstallment);
-    const totalSalary = Math.max(0, gross - actualDebtDeducted);
-    if (actualDebtDeducted > 0) {
+  const rowsToInsert: (typeof payrollRecords.$inferInsert)[] = draftRows.map((row) => {
+    if (row.debtDeduction > 0) {
       debtSettlements.push({
-        subjectType: "EMPLOYEE",
-        subjectId: emp.id,
-        amountToDeduct: actualDebtDeducted,
+        subjectType: row.subjectType,
+        subjectId: row.subjectId,
+        amountToDeduct: row.debtDeduction,
       });
     }
-    rowsToInsert.push({
+    return {
       periodStart,
       periodEnd,
-      subjectType: "EMPLOYEE",
-      subjectId: emp.id,
-      subjectName: emp.fullName,
-      totalDays,
-      totalOvertimeHours,
-      baseRateSnapshot: emp.baseSalary,
-      overtimeRateSnapshot: emp.overtimeRate,
+      subjectType: row.subjectType,
+      subjectId: row.subjectId,
+      subjectName: row.subjectName,
+      totalDays: row.totalDays,
+      totalOvertimeHours: row.totalOvertimeHours,
+      baseRateSnapshot: row.baseRate,
+      overtimeRateSnapshot: row.overtimeRate,
       allowance: 0,
-      deduction: actualDebtDeducted,
-      totalSalary,
+      deduction: row.debtDeduction,
+      totalSalary: row.totalSalary,
       status: "LOCKED",
       lockedAt: now,
-    });
-  }
-
-  for (const m of allMandors) {
-    const stat = mandorStats.get(m.id);
-    const totalDays = stat ? stat.days.size : 0;
-    const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
-    const debtBalance = debtMap.get(`MANDOR:${m.id}`) || 0;
-    const debtInstallment = debtInstallmentMap.get(`MANDOR:${m.id}`) || 0;
-    if (!m.isActive && totalDays === 0 && debtBalance === 0) continue;
-    const gross = Math.round(
-      totalDays * m.baseSalary + totalOvertimeHours * m.overtimeRate
-    );
-    const actualDebtDeducted = Math.min(gross, debtInstallment);
-    const totalSalary = Math.max(0, gross - actualDebtDeducted);
-    if (actualDebtDeducted > 0) {
-      debtSettlements.push({
-        subjectType: "MANDOR",
-        subjectId: m.id,
-        amountToDeduct: actualDebtDeducted,
-      });
-    }
-    rowsToInsert.push({
-      periodStart,
-      periodEnd,
-      subjectType: "MANDOR",
-      subjectId: m.id,
-      subjectName: m.fullName,
-      totalDays,
-      totalOvertimeHours,
-      baseRateSnapshot: m.baseSalary,
-      overtimeRateSnapshot: m.overtimeRate,
-      allowance: 0,
-      deduction: actualDebtDeducted,
-      totalSalary,
-      status: "LOCKED",
-      lockedAt: now,
-    });
-  }
+    };
+  });
 
   if (rowsToInsert.length === 0) return false;
 
