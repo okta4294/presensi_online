@@ -73,6 +73,7 @@ interface Attendance {
   checkInAt: string | null;
   checkOutAt: string | null;
   overtimeHours: number;
+  isHalfDay?: boolean;
   photoUrl: string;
   checkOutPhotoUrl: string | null;
   photoPurgeAt: string | null;
@@ -1049,7 +1050,10 @@ export function AdminApp({
                         </td>
                         <td className="py-3 pr-3">{a.branchName}</td>
                         <td className="py-3 pr-3 tabular-nums whitespace-nowrap">
-                          <div>Masuk: {formatWibTime(a.checkInAt)}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span>Masuk: {formatWibTime(a.checkInAt)}</span>
+                            {a.isHalfDay && <Badge variant="warning">1/2 Hari</Badge>}
+                          </div>
                           <div className="text-xs text-muted-foreground">
                             Lembur: {formatWibTime(a.checkOutAt)}
                           </div>
@@ -1058,7 +1062,7 @@ export function AdminApp({
                           {a.overtimeHours > 0 ? (
                             <Badge variant="warning">{a.overtimeHours} jam</Badge>
                           ) : (
-                            <span className="text-muted-foreground">—</span>
+                            <span className="text-muted-foreground">-</span>
                           )}
                         </td>
                         <td className="py-3 pr-3">
@@ -1364,7 +1368,7 @@ export function AdminApp({
                                   )}
                                 </div>
                               ) : (
-                                <span className="text-muted-foreground">—</span>
+                                <span className="text-muted-foreground">-</span>
                               )}
                             </td>
                             <td className="py-3 pr-3">
@@ -1420,7 +1424,7 @@ export function AdminApp({
                         onChange={(e) => setDebtTarget(e.target.value)}
                         required
                       >
-                        <option value="">-- Pilih nama --</option>
+                        <option value="">Pilih nama</option>
                         <optgroup label="Karyawan">
                           {employees
                             .filter((e) => e.isActive)
@@ -1720,7 +1724,7 @@ export function AdminApp({
                         onChange={(e) => setMemberBranchId(e.target.value)}
                         required
                       >
-                        <option value="">-- Pilih cabang --</option>
+                        <option value="">Pilih cabang</option>
                         {branches
                           .filter((b) => b.isActive || String(b.id) === memberBranchId)
                           .map((b) => (
@@ -1971,7 +1975,7 @@ export function AdminApp({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-foreground">
-                  Lunaskan Bon — {settlingDebt.subjectName}
+                  Lunaskan Bon: {settlingDebt.subjectName}
                 </h3>
                 <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                   Sisa hutang:{" "}

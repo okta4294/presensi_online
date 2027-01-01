@@ -69,18 +69,19 @@ export async function computeDraftPayrollRows(
     debtInstallmentMap.set(key, (debtInstallmentMap.get(key) || 0) + installment);
   }
 
-  const empStats = new Map<number, { days: Set<string>; overtime: number }>();
-  const mandorStats = new Map<number, { days: Set<string>; overtime: number }>();
+  const empStats = new Map<number, { days: Map<string, number>; overtime: number }>();
+  const mandorStats = new Map<number, { days: Map<string, number>; overtime: number }>();
 
   for (const att of periodAttendances) {
+    const dayWeight = att.isHalfDay ? 0.5 : 1;
     if (att.subjectType === "EMPLOYEE" && att.employeeId) {
-      const cur = empStats.get(att.employeeId) || { days: new Set(), overtime: 0 };
-      cur.days.add(att.date);
+      const cur = empStats.get(att.employeeId) || { days: new Map<string, number>(), overtime: 0 };
+      cur.days.set(att.date, Math.max(cur.days.get(att.date) || 0, dayWeight));
       cur.overtime += Number(att.overtimeHours || 0);
       empStats.set(att.employeeId, cur);
     } else if (att.subjectType === "MANDOR") {
-      const cur = mandorStats.get(att.mandorId) || { days: new Set(), overtime: 0 };
-      cur.days.add(att.date);
+      const cur = mandorStats.get(att.mandorId) || { days: new Map<string, number>(), overtime: 0 };
+      cur.days.set(att.date, Math.max(cur.days.get(att.date) || 0, dayWeight));
       cur.overtime += Number(att.overtimeHours || 0);
       mandorStats.set(att.mandorId, cur);
     }
@@ -90,7 +91,9 @@ export async function computeDraftPayrollRows(
 
   for (const emp of allEmployees) {
     const stat = empStats.get(emp.id);
-    const totalDays = stat ? stat.days.size : 0;
+    const totalDays = stat
+      ? Math.round(Array.from(stat.days.values()).reduce((sum, v) => sum + v, 0) * 10) / 10
+      : 0;
     const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
     const debtBalance = debtMap.get(`EMPLOYEE:${emp.id}`) || 0;
     const debtInstallment = debtInstallmentMap.get(`EMPLOYEE:${emp.id}`) || 0;
@@ -122,7 +125,9 @@ export async function computeDraftPayrollRows(
 
   for (const m of allMandors) {
     const stat = mandorStats.get(m.id);
-    const totalDays = stat ? stat.days.size : 0;
+    const totalDays = stat
+      ? Math.round(Array.from(stat.days.values()).reduce((sum, v) => sum + v, 0) * 10) / 10
+      : 0;
     const totalOvertimeHours = stat ? Math.round(stat.overtime * 10) / 10 : 0;
     const debtBalance = debtMap.get(`MANDOR:${m.id}`) || 0;
     const debtInstallment = debtInstallmentMap.get(`MANDOR:${m.id}`) || 0;

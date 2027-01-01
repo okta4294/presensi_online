@@ -327,6 +327,7 @@ export async function GET(request: NextRequest) {
         checkInAt: attendances.checkInAt,
         checkOutAt: attendances.checkOutAt,
         overtimeHours: attendances.overtimeHours,
+        isHalfDay: attendances.isHalfDay,
         notes: attendances.notes,
         photoUrl: attendances.photoUrl,
         checkOutPhotoUrl: attendances.checkOutPhotoUrl,
@@ -366,8 +367,9 @@ export async function GET(request: NextRequest) {
           subjectType === "EMPLOYEE" ? r.employeeBaseSalary || 0 : r.mandorBaseSalary || 0;
         const otRate =
           subjectType === "EMPLOYEE" ? r.employeeOvertimeRate || 0 : r.mandorOvertimeRate || 0;
+        const basePay = Math.round(baseRate * (r.isHalfDay ? 0.5 : 1));
         const otPay = Math.round((r.overtimeHours || 0) * otRate);
-        const dayTotal = baseRate + otPay;
+        const dayTotal = basePay + otPay;
         return [
           idx + 1,
           r.date,
@@ -375,10 +377,10 @@ export async function GET(request: NextRequest) {
           safeCell(subjectType === "EMPLOYEE" ? r.employeePosition || "-" : "Mandor"),
           safeCell(r.branchName),
           safeCell(r.mandorName),
-          formatWibTime(r.checkInAt),
+          `${formatWibTime(r.checkInAt)}${r.isHalfDay ? " (1/2 Hari)" : ""}`,
           formatWibTime(r.checkOutAt),
           r.overtimeHours,
-          baseRate,
+          basePay,
           otPay,
           dayTotal,
           safeCell(r.notes || "-"),
@@ -462,8 +464,9 @@ export async function GET(request: NextRequest) {
           subjectType === "EMPLOYEE" ? r.employeeBaseSalary || 0 : r.mandorBaseSalary || 0;
         const otRate =
           subjectType === "EMPLOYEE" ? r.employeeOvertimeRate || 0 : r.mandorOvertimeRate || 0;
+        const basePay = Math.round(baseRate * (r.isHalfDay ? 0.5 : 1));
         const otPay = Math.round((r.overtimeHours || 0) * otRate);
-        const dayTotal = baseRate + otPay;
+        const dayTotal = basePay + otPay;
 
         const excelRow = worksheet.addRow({
           no: idx + 1,
@@ -472,10 +475,10 @@ export async function GET(request: NextRequest) {
           role: safeCell(subjectType === "EMPLOYEE" ? r.employeePosition || "-" : "Mandor"),
           branch: safeCell(r.branchName),
           mandor: safeCell(r.mandorName),
-          checkIn: formatWibTime(r.checkInAt),
+          checkIn: `${formatWibTime(r.checkInAt)}${r.isHalfDay ? " (1/2 Hari)" : ""}`,
           checkOut: formatWibTime(r.checkOutAt),
           overtime: r.overtimeHours,
-          basePay: baseRate,
+          basePay,
           otPay,
           dayTotal,
           notes: safeCell(r.notes || "-"),
@@ -498,7 +501,7 @@ export async function GET(request: NextRequest) {
       { header: "No", key: "no", width: 6, align: "center" },
       { header: "Nama", key: "name", width: 24, align: "left" },
       { header: "Role / Jabatan", key: "role", width: 16, align: "left" },
-      { header: "Hadir (Hari)", key: "days", width: 13, align: "center", numFmt: "0" },
+      { header: "Hadir (Hari)", key: "days", width: 13, align: "center", numFmt: "0.##" },
       { header: "Tarif Harian (Rp)", key: "baseRate", width: 17, align: "right", numFmt: '"Rp "#,##0' },
       { header: "Lembur (Jam)", key: "otHours", width: 14, align: "center", numFmt: "0.##" },
       { header: "Tarif Lembur (Rp)", key: "otRate", width: 17, align: "right", numFmt: '"Rp "#,##0' },
@@ -526,7 +529,7 @@ export async function GET(request: NextRequest) {
       {
         name: string;
         role: string;
-        days: Set<string>;
+        days: Map<string, number>;
         otHours: number;
         baseRate: number;
         otRate: number;
@@ -539,14 +542,15 @@ export async function GET(request: NextRequest) {
       const existing = personMap.get(subjectId) || {
         name: subjectType === "EMPLOYEE" ? r.employeeName || "-" : r.mandorName,
         role: subjectType === "EMPLOYEE" ? r.employeePosition || "-" : "Mandor",
-        days: new Set<string>(),
+        days: new Map<string, number>(),
         otHours: 0,
         baseRate:
           subjectType === "EMPLOYEE" ? r.employeeBaseSalary || 0 : r.mandorBaseSalary || 0,
         otRate:
           subjectType === "EMPLOYEE" ? r.employeeOvertimeRate || 0 : r.mandorOvertimeRate || 0,
       };
-      existing.days.add(r.date);
+      const dayWeight = r.isHalfDay ? 0.5 : 1;
+      existing.days.set(r.date, Math.max(existing.days.get(r.date) || 0, dayWeight));
       existing.otHours += Number(r.overtimeHours || 0);
       personMap.set(subjectId, existing);
     }
@@ -573,7 +577,10 @@ export async function GET(request: NextRequest) {
             remainingDebt: debtMap.get(subjectId) || 0,
           };
         }
-        const days = stat.days.size;
+        const days =
+          Math.round(
+            Array.from(stat.days.values()).reduce((sum, v) => sum + v, 0) * 10
+          ) / 10;
         const otHours = Math.round(stat.otHours * 10) / 10;
         const gross = Math.round(days * stat.baseRate + otHours * stat.otRate);
         const debtBalance = debtMap.get(subjectId) || 0;

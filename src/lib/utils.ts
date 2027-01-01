@@ -24,9 +24,9 @@ export function getTodayWibDate(date: Date = new Date()): string {
 }
 
 export function formatWibTime(isoOrDate: string | Date | null | undefined): string {
-  if (!isoOrDate) return "—";
+  if (!isoOrDate) return "-";
   const d = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
-  if (Number.isNaN(d.getTime())) return "—";
+  if (Number.isNaN(d.getTime())) return "-";
   return new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta",
     hour: "2-digit",
@@ -36,7 +36,7 @@ export function formatWibTime(isoOrDate: string | Date | null | undefined): stri
 }
 
 export function formatWibDateShort(dateStr: string): string {
-  if (!dateStr) return "—";
+  if (!dateStr) return "-";
   const [y, m, d] = dateStr.split("-").map(Number);
   if (!y || !m || !d) return dateStr;
   const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));

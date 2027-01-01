@@ -258,7 +258,7 @@ export function AdminBranchesTab({
                     </span>
                   ) : (
                     <span className="text-muted-foreground">
-                      Belum ada titik dipilih — geser peta, cari alamat, atau tekan GPS.
+                      Belum ada titik dipilih. Geser peta, cari alamat, atau tekan GPS.
                     </span>
                   )}
                 </div>

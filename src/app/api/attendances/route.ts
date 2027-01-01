@@ -68,6 +68,7 @@ export async function GET(request: NextRequest) {
       checkInAt: attendances.checkInAt,
       checkOutAt: attendances.checkOutAt,
       overtimeHours: attendances.overtimeHours,
+      isHalfDay: attendances.isHalfDay,
       photoUrl: attendances.photoUrl,
       checkOutPhotoUrl: attendances.checkOutPhotoUrl,
       photoPurgeAt: attendances.photoPurgeAt,
@@ -140,16 +141,22 @@ export async function POST(request: NextRequest) {
     const subjectType = String(formData.get("subjectType") || "EMPLOYEE");
     const actionType = String(formData.get("actionType") || "CHECK_IN");
     const employeeIdRaw = formData.get("employeeId");
-    const overtimeRaw = formData.get("overtimeHours");
     const notes = String(formData.get("notes") || "").trim();
     const photo = formData.get("photo");
 
     if (subjectType !== "EMPLOYEE" && subjectType !== "MANDOR") {
       return NextResponse.json({ error: "Tipe subjek absen tidak valid." }, { status: 400 });
     }
-    if (actionType !== "CHECK_IN" && actionType !== "OVERTIME" && actionType !== "CHECK_OUT") {
+    if (
+      actionType !== "CHECK_IN" &&
+      actionType !== "HALF_DAY" &&
+      actionType !== "OVERTIME" &&
+      actionType !== "CHECK_OUT"
+    ) {
       return NextResponse.json({ error: "Tipe aksi absen tidak valid." }, { status: 400 });
     }
+    const isCheckIn = actionType === "CHECK_IN" || actionType === "HALF_DAY";
+    const isHalfDay = actionType === "HALF_DAY";
     const isOvertime = actionType === "OVERTIME" || actionType === "CHECK_OUT";
 
     let employeeId: number | null = null;
@@ -172,21 +179,6 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
-    }
-
-    const rawOvertimeNumber = Number(overtimeRaw || 0);
-    if (!Number.isFinite(rawOvertimeNumber) || rawOvertimeNumber < 0 || rawOvertimeNumber > 16) {
-      return NextResponse.json(
-        { error: "Jam lembur harus berupa angka antara 0 sampai 16 jam per hari." },
-        { status: 400 }
-      );
-    }
-    const overtimeHours = Math.round(rawOvertimeNumber * 10) / 10;
-    if (isOvertime && overtimeHours <= 0) {
-      return NextResponse.json(
-        { error: "Masukkan jumlah jam lembur terlebih dahulu." },
-        { status: 400 }
-      );
     }
 
     if (!(photo instanceof File) || photo.size === 0) {
@@ -220,7 +212,7 @@ export async function POST(request: NextRequest) {
 
     const existing = existingList[0];
 
-    if (actionType === "CHECK_IN" && existing) {
+    if (isCheckIn && existing) {
       return NextResponse.json(
         {
           error:
@@ -247,7 +239,7 @@ export async function POST(request: NextRequest) {
       "attendance"
     );
 
-    if (actionType === "CHECK_IN") {
+    if (isCheckIn) {
       const [created] = await db
         .insert(attendances)
         .values({
@@ -257,7 +249,8 @@ export async function POST(request: NextRequest) {
           branchId: mandor.branchId,
           date: todayWib,
           checkInAt: now,
-          overtimeHours,
+          overtimeHours: 0,
+          isHalfDay,
           photoUrl: uploaded.key,
           notes,
         })
@@ -276,7 +269,7 @@ export async function POST(request: NextRequest) {
         .set({
           checkOutAt: now,
           checkOutPhotoUrl: uploaded.key,
-          overtimeHours: overtimeHours > 0 ? overtimeHours : existing.overtimeHours,
+          overtimeHours: 1,
           notes: notes || existing.notes,
         })
         .where(eq(attendances.id, existing.id))
@@ -299,7 +292,8 @@ export async function POST(request: NextRequest) {
         date: todayWib,
         checkInAt: now,
         checkOutAt: now,
-        overtimeHours,
+        overtimeHours: 1,
+        isHalfDay: false,
         photoUrl: uploaded.key,
         checkOutPhotoUrl: uploaded.key,
         notes,

@@ -54,6 +54,7 @@ interface AttendanceItem {
   checkInAt: string | null;
   checkOutAt: string | null;
   overtimeHours: number;
+  isHalfDay?: boolean;
   photoUrl: string;
   checkOutPhotoUrl: string | null;
   notes: string;
@@ -68,6 +69,14 @@ interface ReportItem {
   photoUrl: string | null;
 }
 
+type ActionType = "CHECK_IN" | "HALF_DAY" | "OVERTIME";
+
+const ACTION_LABELS: Record<ActionType, string> = {
+  CHECK_IN: "Absen Masuk",
+  HALF_DAY: "Absen 1/2 Hari",
+  OVERTIME: "Absen Lembur",
+};
+
 export function MandorApp({ user }: { user: MandorUser }) {
   const router = useRouter();
   const [tab, setTab] = useState<"absen" | "laporan" | "riwayat">("absen");
@@ -81,8 +90,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
   // Attendance form state
   const [subjectType, setSubjectType] = useState<"EMPLOYEE" | "MANDOR">("EMPLOYEE");
   const [employeeId, setEmployeeId] = useState("");
-  const [actionType, setActionType] = useState<"CHECK_IN" | "OVERTIME">("CHECK_IN");
-  const [overtimeHours, setOvertimeHours] = useState("");
+  const [actionType, setActionType] = useState<ActionType>("CHECK_IN");
   const [notes, setNotes] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string>("");
@@ -168,7 +176,6 @@ export function MandorApp({ user }: { user: MandorUser }) {
       fd.append("subjectType", subjectType);
       fd.append("actionType", actionType);
       if (subjectType === "EMPLOYEE") fd.append("employeeId", employeeId);
-      if (overtimeHours) fd.append("overtimeHours", overtimeHours);
       if (notes) fd.append("notes", notes);
       fd.append("photo", photoFile);
 
@@ -181,17 +188,12 @@ export function MandorApp({ user }: { user: MandorUser }) {
 
       setFeedback({
         type: "ok",
-        text: data.replacedPhoto
-          ? "Foto absensi diperbarui dengan foto baru (waktu absen asli tetap dipertahankan)."
-          : actionType === "CHECK_IN"
-          ? "Absen masuk tersimpan dengan waktu server WIB."
-          : "Absen lembur tersimpan dengan waktu server WIB.",
+        text: `${ACTION_LABELS[actionType]} tersimpan dengan waktu server WIB.`,
       });
       setPhotoFile(null);
       if (photoPreview) URL.revokeObjectURL(photoPreview);
       setPhotoPreview("");
       setPhotoSizeKb(0);
-      setOvertimeHours("");
       setNotes("");
       await loadAll();
     } catch {
@@ -326,12 +328,12 @@ export function MandorApp({ user }: { user: MandorUser }) {
   );
   const mandorTodayAtt = todayAttendances.find((a) => a.subjectType === "MANDOR");
   const mandorAlreadyDone =
-    actionType === "CHECK_IN" ? Boolean(mandorTodayAtt) : Boolean(mandorTodayAtt?.checkOutAt);
+    actionType === "OVERTIME" ? Boolean(mandorTodayAtt?.checkOutAt) : Boolean(mandorTodayAtt);
 
   function isEmployeeBlocked(empId: number): boolean {
-    return actionType === "CHECK_IN"
-      ? checkedInEmpIds.has(empId)
-      : checkedOutEmpIds.has(empId);
+    return actionType === "OVERTIME"
+      ? checkedOutEmpIds.has(empId)
+      : checkedInEmpIds.has(empId);
   }
 
   const selectedEmpBlocked =
@@ -487,19 +489,19 @@ export function MandorApp({ user }: { user: MandorUser }) {
                     >
                       <option value="">
                         {employees.length === 0
-                          ? "-- Belum ada karyawan di cabang ini --"
-                          : "-- Pilih nama karyawan --"}
+                          ? "Belum ada karyawan di cabang ini"
+                          : "Pilih nama karyawan"}
                       </option>
                       {employees.map((emp) => {
                         const blocked = isEmployeeBlocked(emp.id);
+                        const blockedSuffix =
+                          actionType === "OVERTIME"
+                            ? " (Sudah Absen Lembur)"
+                            : " (Sudah Absen Masuk)";
                         return (
                           <option key={emp.id} value={emp.id} disabled={blocked}>
                             {emp.fullName} ({emp.position})
-                            {blocked
-                              ? actionType === "CHECK_IN"
-                                ? " — Sudah Absen Masuk"
-                                : " — Sudah Absen Lembur"
-                              : ""}
+                            {blocked ? blockedSuffix : ""}
                           </option>
                         );
                       })}
@@ -507,12 +509,12 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     aria-pressed={actionType === "CHECK_IN"}
                     onClick={() => setActionType("CHECK_IN")}
-                    className={`h-11 rounded-lg border text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer ${
+                    className={`h-11 rounded-lg border px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:text-sm ${
                       actionType === "CHECK_IN"
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-input bg-card text-foreground hover:bg-secondary/60"
@@ -522,9 +524,21 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={actionType === "HALF_DAY"}
+                    onClick={() => setActionType("HALF_DAY")}
+                    className={`h-11 rounded-lg border px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:text-sm ${
+                      actionType === "HALF_DAY"
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-input bg-card text-foreground hover:bg-secondary/60"
+                    }`}
+                  >
+                    Absen 1/2 Hari
+                  </button>
+                  <button
+                    type="button"
                     aria-pressed={actionType === "OVERTIME"}
                     onClick={() => setActionType("OVERTIME")}
-                    className={`h-11 rounded-lg border text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer ${
+                    className={`h-11 rounded-lg border px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:text-sm ${
                       actionType === "OVERTIME"
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-input bg-card text-foreground hover:bg-secondary/60"
@@ -533,24 +547,6 @@ export function MandorApp({ user }: { user: MandorUser }) {
                     Absen Lembur
                   </button>
                 </div>
-
-                {actionType === "OVERTIME" && (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overtimeHours">Jam Lembur</Label>
-                    <Input
-                      id="overtimeHours"
-                      type="number"
-                      min="0.5"
-                      max="16"
-                      step="0.5"
-                      inputMode="decimal"
-                      placeholder="Contoh: 2"
-                      value={overtimeHours}
-                      onChange={(e) => setOvertimeHours(e.target.value)}
-                      required
-                    />
-                  </div>
-                )}
 
                 <div className="space-y-1.5">
                   <Label>Bukti Foto + GPS Kamera Langsung (Watermark Otomatis)</Label>
@@ -587,8 +583,9 @@ export function MandorApp({ user }: { user: MandorUser }) {
 
                 {subjectType === "MANDOR" && mandorAlreadyDone && (
                   <p className="rounded-lg border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning">
-                    Anda sudah tercatat {actionType === "CHECK_IN" ? "absen masuk" : "absen lembur"}{" "}
-                    hari ini. Hapus data di Riwayat jika ada kesalahan foto.
+                    Anda sudah tercatat{" "}
+                    {actionType === "OVERTIME" ? "absen lembur" : "absen masuk"} hari ini. Hapus
+                    data di Riwayat jika ada kesalahan foto.
                   </p>
                 )}
 
@@ -618,7 +615,7 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   ) : (
                     <>
                       <UserCheck className="h-4 w-4" />
-                      Simpan {actionType === "CHECK_IN" ? "Absen Masuk" : "Absen Lembur"}
+                      Simpan {ACTION_LABELS[actionType]}
                     </>
                   )}
                 </Button>
@@ -810,6 +807,9 @@ export function MandorApp({ user }: { user: MandorUser }) {
                             <Clock className="mr-1 h-3 w-3" />
                             Masuk {formatWibTime(att.checkInAt)}
                           </Badge>
+                          {att.isHalfDay && (
+                            <Badge variant="warning">1/2 Hari</Badge>
+                          )}
                           {att.checkOutAt && (
                             <Badge variant="secondary">
                               Lembur {formatWibTime(att.checkOutAt)}
