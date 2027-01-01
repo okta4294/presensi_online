@@ -212,8 +212,11 @@ export function MandorApp({ user }: { user: MandorUser }) {
   async function handleSubmitReport(e: React.FormEvent) {
     e.preventDefault();
     setReportFeedback(null);
-    if (summary.trim().length < 3) {
-      setReportFeedback({ type: "err", text: "Ringkasan pekerjaan wajib diisi." });
+    if (!summary.trim() && !reportPhotoFile) {
+      setReportFeedback({
+        type: "err",
+        text: "Isi ringkasan pekerjaan atau ambil foto progres terlebih dahulu.",
+      });
       return;
     }
 
@@ -654,13 +657,12 @@ export function MandorApp({ user }: { user: MandorUser }) {
                 )}
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="summary">Ringkasan Pekerjaan Hari Ini</Label>
+                  <Label htmlFor="summary">Ringkasan Pekerjaan Hari Ini (opsional)</Label>
                   <Textarea
                     id="summary"
-                    placeholder="Tulis progres pekerjaan utama yang diselesaikan hari ini..."
+                    placeholder="Tulis progres pekerjaan utama (opsional jika sudah upload foto)..."
                     value={summary}
                     onChange={(e) => setSummary(e.target.value)}
-                    required
                   />
                 </div>
 
@@ -695,7 +697,12 @@ export function MandorApp({ user }: { user: MandorUser }) {
                   type="submit"
                   size="lg"
                   className="w-full"
-                  disabled={reportSubmitting || reportMediaBusy || !user.branchId}
+                  disabled={
+                    reportSubmitting ||
+                    reportMediaBusy ||
+                    !user.branchId ||
+                    (!summary.trim() && !reportPhotoFile)
+                  }
                 >
                   {reportSubmitting ? (
                     <>
@@ -861,7 +868,13 @@ export function MandorApp({ user }: { user: MandorUser }) {
                           </Button>
                         </div>
                       </div>
-                      <p className="text-sm text-foreground">{rep.summary}</p>
+                      {rep.summary ? (
+                        <p className="text-sm text-foreground">{rep.summary}</p>
+                      ) : (
+                        <p className="text-xs italic text-muted-foreground">
+                          Laporan foto tanpa ringkasan teks
+                        </p>
+                      )}
                       {rep.issues && (
                         <p className="text-xs text-warning">Kendala: {rep.issues}</p>
                       )}

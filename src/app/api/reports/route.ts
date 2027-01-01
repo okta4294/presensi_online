@@ -106,16 +106,17 @@ export async function POST(request: NextRequest) {
     const summary = String(formData.get("summary") || "").trim();
     const issues = String(formData.get("issues") || "").trim();
     const photo = formData.get("photo");
+    const hasPhoto = photo instanceof File && photo.size > 0;
 
-    if (summary.length < 3) {
+    if (!summary && !hasPhoto) {
       return NextResponse.json(
-        { error: "Ringkasan pekerjaan harian wajib diisi (minimal 3 karakter)." },
+        { error: "Isi ringkasan pekerjaan atau ambil foto progres terlebih dahulu." },
         { status: 400 }
       );
     }
 
     let photoUrl: string | null = null;
-    if (photo instanceof File && photo.size > 0) {
+    if (hasPhoto) {
       if (photo.size > 1024 * 1024) {
         return NextResponse.json(
           { error: "Ukuran foto melebihi batas 1 MB." },

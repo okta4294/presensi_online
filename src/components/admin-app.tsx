@@ -1164,7 +1164,13 @@ export function AdminApp({
                         {formatWibDateShort(rep.reportDate)}
                       </span>
                     </div>
-                    <p className="text-sm text-foreground leading-relaxed">{rep.summary}</p>
+                    {rep.summary ? (
+                      <p className="text-sm text-foreground leading-relaxed">{rep.summary}</p>
+                    ) : (
+                      <p className="text-xs italic text-muted-foreground">
+                        Laporan foto tanpa ringkasan teks
+                      </p>
+                    )}
                     {rep.issues && (
                       <p className="text-xs font-medium text-warning">
                         Kendala: {rep.issues}
